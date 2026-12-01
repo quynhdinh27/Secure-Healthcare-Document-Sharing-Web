@@ -293,3 +293,109 @@ test('document details, metadata updates and deletion follow repository results'
   assert.equal(deleted.status, 204);
   assert.equal(storage.objects.size, 0);
 });
+
+test('document deletion returns 202 CLEANUP_PENDING and preserves failed keys in outbox when storage delete fails', async (t) => {
+  const storage = createMemoryStorage();
+  storage.objects.set('a/1', Buffer.from('x'));
+  storage.objects.set('b/2', Buffer.from('y'));
+  const origDelete = storage.delete.bind(storage);
+  storage.delete = async (key) => {
+    if (key === 'b/2') throw Object.assign(new Error('storage offline'), { code: 'EIO' });
+    return origDelete(key);
+  };
+  const acknowledged = [];
+  const auditEvents = [];
+  const call = await startApp(t, {
+    objectStorage: storage,
+    auditService: {
+      async record(entry) { auditEvents.push(entry); return entry; },
+    },
+    documentRepository: {
+      async deleteDocument() {
+        return { objectKeys: ['a/1', 'b/2'] };
+      },
+      async acknowledgeObjectDeleted(key) {
+        acknowledged.push(key);
+      },
+    },
+  });
+  const res = await call(`/documents/${documentId}`, { method: 'DELETE', user: '5' });
+  assert.equal(res.status, 202);
+  const body = await res.json();
+  assert.equal(body.status, 'CLEANUP_PENDING');
+  assert.equal(body.removedObjectCount, 1);
+  assert.equal(body.failedObjectCount, 1);
+  assert.deepEqual(acknowledged, ['a/1']);
+  assert.equal(storage.objects.has('a/1'), false);
+  assert.equal(storage.objects.has('b/2'), true);
+  assert.equal(auditEvents.length, 1);
+  assert.equal(auditEvents[0].actionType, 'DOCUMENT_OBJECT_CLEANUP_PENDING');
+  assert.equal(auditEvents[0].result, 'FAILURE');
+});
+
+test('failed publish returns 503 OBJECT_CLEANUP_FAILED and audits failure when both storage delete and outbox enqueue fail', async (t) => {
+  const storage = createMemoryStorage();
+  storage.delete = async () => {
+    throw Object.assign(new Error('storage offline'), { code: 'EIO' });
+  };
+  const auditEvents = [];
+  const call = await startApp(t, {
+    objectStorage: storage,
+    auditService: {
+      async record(entry) { auditEvents.push(entry); return entry; },
+    },
+    documentRepository: {
+      async publishUpload() {
+        return { code: 'VERSION_CONFLICT', currentVersionId: 'v9' };
+      },
+      async enqueuePendingObjectDeletion() {
+        throw Object.assign(new Error('db unreachable'), { code: 'ECONNRESET' });
+      },
+    },
+  });
+  const res = await call(`/folders/${folderId}/documents`, { method: 'POST', body: uploadForm() });
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.equal(body.code, 'OBJECT_CLEANUP_FAILED');
+  assert.equal(body.originalCode, 'VERSION_CONFLICT');
+  assert.equal(auditEvents.length, 1);
+  assert.equal(auditEvents[0].actionType, 'UNPUBLISHED_OBJECT_CLEANUP_FAILED');
+  assert.equal(auditEvents[0].result, 'FAILURE');
+});
+
+test('lost COMMIT ack preserves ciphertext object when referenced or uncertain, and discards only when confirmed absent', async (t) => {
+  const storage = createMemoryStorage();
+  let probeMode = 'REFERENCED';
+  let lastKey = null;
+  const call = await startApp(t, {
+    objectStorage: storage,
+    documentRepository: {
+      async publishUpload(input) {
+        lastKey = input.objectKey;
+        const err = new Error('Connection lost on COMMIT');
+        err.commitUncertain = true;
+        throw err;
+      },
+      async isObjectKeyReferenced() {
+        if (probeMode === 'REFERENCED') return true;
+        if (probeMode === 'UNKNOWN') throw new Error('db still unreachable');
+        return false;
+      },
+    },
+  });
+
+  // 1. Committed in MySQL despite dropped ACK -> object MUST be preserved!
+  probeMode = 'REFERENCED';
+  assert.equal((await call(`/folders/${folderId}/documents`, { method: 'POST', body: uploadForm() })).status, 500);
+  assert.equal(storage.objects.has(lastKey), true);
+
+  // 2. DB unreachable during probe -> uncertain outcome -> object MUST be preserved!
+  probeMode = 'UNKNOWN';
+  assert.equal((await call(`/folders/${folderId}/documents`, { method: 'POST', body: uploadForm() })).status, 500);
+  assert.equal(storage.objects.has(lastKey), true);
+
+  // 3. Confirmed absent in Crypto_Revision -> safe to delete!
+  probeMode = 'ABSENT';
+  assert.equal((await call(`/folders/${folderId}/documents`, { method: 'POST', body: uploadForm() })).status, 500);
+  assert.equal(storage.objects.has(lastKey), false);
+});

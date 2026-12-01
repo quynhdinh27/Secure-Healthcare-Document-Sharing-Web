@@ -1,6 +1,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
+const { createUploadBudget } = require('../upload-budget');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CATEGORIES = new Set(['MEDICAL_REPORT', 'LABORATORY_RESULT', 'PRESCRIPTION', 'MEDICAL_IMAGE', 'OTHER']);
@@ -78,9 +79,23 @@ function parseUploadMetadata(raw, purpose) {
 }
 
 function createDocumentRouter({
-  authenticate, documentRepository, objectStorage, maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
+  authenticate,
+  documentRepository,
+  objectStorage,
+  auditService = null,
+  uploadBudget = null,
+  maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
+  maxConcurrentUploadsPerUser = 2,
 } = {}) {
   const router = express.Router();
+  const budget = uploadBudget ?? createUploadBudget({ maxConcurrentPerUser: maxConcurrentUploadsPerUser });
+
+  async function recordAudit(entry) {
+    if (!auditService || typeof auditService.record !== 'function') return;
+    await auditService.record(entry).catch((error) => {
+      console.error(`Audit write failed (${entry.actionType}): ${error?.message ?? error}`);
+    });
+  }
 
   // Guards run per route, so requests for other /api/v1 modules pass through untouched.
   function requireService(request, response, next) {
@@ -100,6 +115,29 @@ function createDocumentRouter({
     isUuid(request.params.versionId) ? next() : response.status(400).json({ code: 'INVALID_VERSION_ID' }));
   const smallJson = express.json({ limit: '16kb' });
 
+  function guardUploadBudget(purpose) {
+    return async (request, response, next) => {
+      const contentLength = Number(request.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > maxUploadBytes + 2 * 1024 * 1024) {
+        return response.status(413).json({ code: 'PAYLOAD_TOO_LARGE' });
+      }
+      if (purpose === 'NEW_DOCUMENT' && typeof documentRepository.canUploadToFolder === 'function') {
+        const allowed = await documentRepository.canUploadToFolder(request.user.id, request.params.folderId);
+        if (!allowed) return response.status(403).json({ code: 'FORBIDDEN' });
+      } else if (purpose === 'NEW_VERSION' && typeof documentRepository.canUploadVersionForDocument === 'function') {
+        const check = await documentRepository.canUploadVersionForDocument(request.user.id, request.params.documentId);
+        if (check?.code) return sendResult(response, check);
+      }
+
+      const slot = budget.acquire(request.user.id, request, response);
+      if (!slot.ok) {
+        if (slot.disconnected) return undefined;
+        return response.status(429).json({ code: slot.code });
+      }
+      return next();
+    };
+  }
+
   const parseCiphertext = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: maxUploadBytes, files: 1, fields: 1, parts: 2, fieldSize: 1024 * 1024 },
@@ -115,9 +153,48 @@ function createDocumentRouter({
   async function discardObject(objectKey) {
     try {
       await objectStorage.delete(objectKey);
+      return true;
     } catch (error) {
       console.error(`Could not delete unpublished object ${objectKey}: ${error.code ?? error.message}`);
+      return false;
     }
+  }
+
+  async function discardOrQueueUnpublishedObject(
+    objectKey,
+    { folderId = null, actorId = null, ipAddress = null, reservedObject = false } = {},
+  ) {
+    if (await discardObject(objectKey)) {
+      if (reservedObject && typeof documentRepository.acknowledgeObjectDeleted === 'function') {
+        await documentRepository.acknowledgeObjectDeleted(objectKey).catch((error) => {
+          console.error(`Could not clear reserved object ${objectKey}: ${error?.code ?? error?.message ?? error}`);
+        });
+      }
+      return true;
+    }
+    if (typeof documentRepository.enqueuePendingObjectDeletion === 'function') {
+      try {
+        await documentRepository.enqueuePendingObjectDeletion({
+          objectKey,
+          folderId,
+          documentId: null,
+        });
+        return true;
+      } catch (enqueueError) {
+        console.error(`Could not enqueue unpublished object ${objectKey} for retry: ${enqueueError?.code ?? enqueueError?.message ?? enqueueError}`);
+      }
+    }
+    await recordAudit({
+      actorId: actorId == null ? null : String(actorId),
+      actionType: 'UNPUBLISHED_OBJECT_CLEANUP_FAILED',
+      targetType: 'DOCUMENT',
+      targetId: objectKey,
+      folderId,
+      result: 'FAILURE',
+      details: { objectKey },
+      ipAddress,
+    });
+    return false;
   }
 
   function publish(purpose) {
@@ -135,24 +212,91 @@ function createDocumentRouter({
       // A fresh suffix per request: a repeated or concurrent submission never
       // overwrites or deletes another request's object.
       const objectKey = `${upload.manifest.revisionId}/${randomUUID()}`;
-      await objectStorage.put(objectKey, ciphertext);
       const scope = purpose === 'NEW_DOCUMENT'
         ? { folderId: request.params.folderId }
         : { documentId: request.params.documentId };
+      let reservedObject = false;
+      let reservedFolderId = scope.folderId ?? upload.manifest.folderId ?? null;
+      if (typeof documentRepository.reserveObjectUpload === 'function') {
+        const reservation = await documentRepository.reserveObjectUpload({ objectKey, ...scope });
+        if (reservation?.code) return sendResult(response, reservation);
+        reservedObject = true;
+        reservedFolderId = reservation?.folderId ?? reservedFolderId;
+      }
+      try {
+        await objectStorage.put(objectKey, ciphertext);
+      } catch (putError) {
+        if (reservedObject) {
+          await discardOrQueueUnpublishedObject(objectKey, {
+            folderId: reservedFolderId,
+            actorId: request.user.id,
+            ipAddress: request.ip ?? null,
+            reservedObject: true,
+          });
+        }
+        throw putError;
+      }
       let result;
       try {
         result = await documentRepository.publishUpload({
           ...upload, ...scope, purpose, userId: request.user.id,
           objectKey, ciphertextSize: ciphertext.length, ciphertextSha256,
+          ...(reservedObject ? { reservedObject: true } : {}),
         });
       } catch (error) {
-        await discardObject(objectKey);
+        // Never delete an object if MySQL COMMIT may have succeeded before a dropped ACK.
+        let safeToDiscard = !error?.commitUncertain;
+        if (error?.commitUncertain) {
+          if (typeof documentRepository.isObjectKeyReferenced === 'function') {
+            try {
+              safeToDiscard = !(await documentRepository.isObjectKeyReferenced(objectKey));
+            } catch (probeError) {
+              console.error(`Cannot verify whether committed revision references ${objectKey}; preserving ciphertext: ${probeError?.code ?? probeError?.message ?? probeError}`);
+              safeToDiscard = false;
+            }
+          } else {
+            safeToDiscard = false;
+          }
+        }
+        if (safeToDiscard) {
+          await discardOrQueueUnpublishedObject(objectKey, {
+            folderId: reservedFolderId,
+            actorId: request.user.id,
+            ipAddress: request.ip ?? null,
+            reservedObject,
+          });
+        } else {
+          console.warn(`Preserving ciphertext object ${objectKey} after uncertain/committed publish outcome.`);
+        }
         throw error;
       }
       if (result.code) {
-        await discardObject(objectKey);
+        const cleanedOrQueued = await discardOrQueueUnpublishedObject(objectKey, {
+          folderId: reservedFolderId,
+          actorId: request.user.id,
+          ipAddress: request.ip ?? null,
+          reservedObject,
+        });
+        if (!cleanedOrQueued) {
+          return response.status(503).json({
+            code: 'OBJECT_CLEANUP_FAILED',
+            originalCode: result.code,
+          });
+        }
         return sendResult(response, result);
       }
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: purpose === 'NEW_DOCUMENT' ? 'DOCUMENT_UPLOADED' : 'DOCUMENT_VERSION_ADDED',
+        targetType: 'DOCUMENT',
+        targetId: result.documentId,
+        folderId: result.folderId ?? request.params.folderId ?? upload.manifest.folderId ?? null,
+        documentId: result.documentId,
+        versionId: result.versionId ?? result.currentVersionId ?? upload.manifest.versionId ?? null,
+        result: 'SUCCESS',
+        details: { versionNumber: result.versionNumber ?? result.currentVersionNumber ?? null },
+        ipAddress: request.ip ?? null,
+      });
       response.location('/api/v1/documents/' + result.documentId);
       return sendResult(response, result, 201);
     };
@@ -186,10 +330,13 @@ function createDocumentRouter({
       ? { purpose: 'NEW_DOCUMENT' }
       : { purpose: 'NEW_VERSION', documentId: body.documentId, baseVersionId: body.baseVersionId };
     const result = await documentRepository.createUploadContext(request.user.id, request.params.folderId, contextRequest);
+    if (!result.code) {
+      response.set('X-Max-Upload-Bytes', String(maxUploadBytes));
+    }
     return sendResult(response, result, 201);
   });
 
-  router.post('/folders/:folderId/documents', guard, checkFolderId, parseMultipart, uploadDocument);
+  router.post('/folders/:folderId/documents', guard, checkFolderId, guardUploadBudget('NEW_DOCUMENT'), parseMultipart, uploadDocument);
 
   router.get('/documents/:documentId', guard, checkDocumentId, async function getDocument(request, response) {
     const document = await documentRepository.findDocumentForUser(request.user.id, request.params.documentId);
@@ -212,14 +359,74 @@ function createDocumentRouter({
     }
     if (!valid) return response.status(400).json({ code: 'INVALID_DOCUMENT_INPUT' });
     const result = await documentRepository.updateDocumentMetadata(request.user.id, request.params.documentId, changes);
+    if (!result.code) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'DOCUMENT_METADATA_UPDATED',
+        targetType: 'DOCUMENT',
+        targetId: request.params.documentId,
+        folderId: result.folderId ?? null,
+        documentId: request.params.documentId,
+        result: 'SUCCESS',
+        details: { updatedFields: Object.keys(changes) },
+        ipAddress: request.ip ?? null,
+      });
+    }
     return sendResult(response, result);
   });
 
   router.delete('/documents/:documentId', guard, checkDocumentId, async function deleteDocument(request, response) {
     const result = await documentRepository.deleteDocument(request.user.id, request.params.documentId);
     if (result.code) return sendResult(response, result);
-    // Rows are gone; ciphertext objects are removed after the commit (best effort).
-    for (const objectKey of result.objectKeys) await discardObject(objectKey);
+    // Object keys were durably queued in Pending_Object_Deletion inside the deletion
+    // transaction. Remove each ciphertext object and clear its outbox row only after
+    // storage confirms deletion; any failed key stays persisted for the background sweeper.
+    let removedObjectCount = 0;
+    let failedObjectCount = 0;
+    for (const objectKey of result.objectKeys) {
+      if (await discardObject(objectKey)) {
+        removedObjectCount += 1;
+        if (typeof documentRepository.acknowledgeObjectDeleted === 'function') {
+          await documentRepository.acknowledgeObjectDeleted(objectKey).catch((error) => {
+            console.error(`Could not acknowledge deleted object ${objectKey}: ${error?.code ?? error?.message ?? error}`);
+          });
+        }
+      } else {
+        failedObjectCount += 1;
+      }
+    }
+    const auditFolderId = result._audit?.folderId ?? result.folderId ?? null;
+    if (failedObjectCount > 0) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'DOCUMENT_OBJECT_CLEANUP_PENDING',
+        targetType: 'DOCUMENT',
+        targetId: request.params.documentId,
+        folderId: auditFolderId,
+        documentId: request.params.documentId,
+        result: 'FAILURE',
+        details: { removedObjectCount, failedObjectCount, queuedForRetry: true },
+        ipAddress: request.ip ?? null,
+      });
+      return response.status(202).json({
+        status: 'CLEANUP_PENDING',
+        code: 'DOCUMENT_CLEANUP_PENDING',
+        documentId: request.params.documentId,
+        removedObjectCount,
+        failedObjectCount,
+      });
+    }
+    await recordAudit({
+      actorId: String(request.user.id),
+      actionType: 'DOCUMENT_DELETED',
+      targetType: 'DOCUMENT',
+      targetId: request.params.documentId,
+      folderId: auditFolderId,
+      documentId: request.params.documentId,
+      result: 'SUCCESS',
+      details: { removedObjectCount, failedObjectCount: 0 },
+      ipAddress: request.ip ?? null,
+    });
     return response.status(204).end();
   });
 
@@ -229,7 +436,7 @@ function createDocumentRouter({
     return response.json(result);
   });
 
-  router.post('/documents/:documentId/versions', guard, checkDocumentId, parseMultipart, createDocumentVersion);
+  router.post('/documents/:documentId/versions', guard, checkDocumentId, guardUploadBudget('NEW_VERSION'), parseMultipart, createDocumentVersion);
 
   router.get('/versions/:versionId/manifest', guard, checkVersionId, async function getVersionManifest(request, response) {
     const result = await documentRepository.getVersionManifestForUser(request.user.id, request.params.versionId);
@@ -244,6 +451,18 @@ function createDocumentRouter({
     const result = await documentRepository.getVersionContentForUser(request.user.id, request.params.versionId, revisionId);
     if (result.code) return sendResult(response, result);
     const ciphertext = await objectStorage.get(result.objectKey);
+    await recordAudit({
+      actorId: String(request.user.id),
+      actionType: 'CIPHERTEXT_SERVED',
+      targetType: 'DOCUMENT_VERSION',
+      targetId: request.params.versionId,
+      folderId: result._audit?.folderId ?? result.folderId ?? null,
+      documentId: result._audit?.documentId ?? result.documentId ?? null,
+      versionId: request.params.versionId,
+      result: 'SUCCESS',
+      details: { revisionId: result.revisionId },
+      ipAddress: request.ip ?? null,
+    });
     response.set({ 'Content-Type': 'application/octet-stream', 'X-Crypto-Revision-Id': result.revisionId });
     return response.send(ciphertext);
   });

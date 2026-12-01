@@ -9,6 +9,7 @@ test('key directory returns only active keys for the requested purpose', async (
       if (sql.includes('FROM `User`')) {
         assert.match(sql, /u\.account_status = 'ACTIVE'/);
         assert.match(sql, /k\.purpose = 'ENCRYPTION' AND k\.status = 'ACTIVE'/);
+        assert.match(sql, /s\.purpose = 'SIGNING' AND s\.status = 'ACTIVE'/);
         return [args[0] === '7' ? [{ eligible: 1 }] : []];
       }
       if (sql.includes('k.key_id = ?')) {

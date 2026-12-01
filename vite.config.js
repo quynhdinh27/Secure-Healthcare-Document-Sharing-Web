@@ -5,8 +5,17 @@ import react from '@vitejs/plugin-react';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const target = env.API_TARGET || 'http://localhost:3000';
+  const publicOrigin = (env.VITE_PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      publicOrigin && {
+        name: 'medshare-public-origin',
+        transformIndexHtml(html) {
+          return html.replaceAll('https://medshare.clinical.org', publicOrigin);
+        },
+      },
+    ].filter(Boolean),
     server: {
       port: 5173,
       proxy: {

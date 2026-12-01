@@ -23,8 +23,8 @@ function createAdminUsersRouter({
   if (requireCsrf) router.use(requireCsrf);
 
   router.get('/', async function listAdminUsers(request, response) {
-    const { query, status, accountType, page, pageSize } = request.query;
-    for (const [name, value] of Object.entries({ query, status, accountType, page, pageSize })) {
+    const { query, status, accountType, departmentId, page, pageSize } = request.query;
+    for (const [name, value] of Object.entries({ query, status, accountType, departmentId, page, pageSize })) {
       if (value !== undefined && typeof value !== 'string') {
         throw validationError(`${name} must be a string.`);
       }
@@ -33,6 +33,7 @@ function createAdminUsersRouter({
       query,
       status,
       accountType,
+      departmentId,
       page,
       pageSize,
     });

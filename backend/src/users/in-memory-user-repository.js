@@ -173,18 +173,20 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
         email: user.email,
         departmentId: user.departmentId,
         departmentName: user.departmentName,
+        hasKeys: false,
         accountType: user.accountType,
         accountStatus: user.accountStatus,
       }));
     },
 
-    async listAdminUsers({ query = '', status = null, accountType = null, page = 1, pageSize = 20 }) {
+    async listAdminUsers({ query = '', status = null, accountType = null, departmentId = null, page = 1, pageSize = 20 }) {
       await ensureSeeded();
       const needle = query.trim().toLowerCase();
       const matches = [];
       for (const record of usersById.values()) {
         if (status && record.accountStatus !== status) continue;
         if (accountType && record.accountType !== accountType) continue;
+        if (departmentId && String(record.departmentId ?? '') !== String(departmentId)) continue;
         if (needle.length > 0) {
           const fullNameMatch = (record.fullName ?? '').toLowerCase().includes(needle);
           const emailMatch = (record.email ?? '').toLowerCase().includes(needle);
@@ -329,6 +331,13 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
 
         return { user: toUserDto(record), previousStatus };
       });
+    },
+
+    async listDepartments() {
+      await ensureSeeded();
+      return Array.from(departmentsById.values())
+        .sort((a, b) => a.departmentName.localeCompare(b.departmentName))
+        .map((dept) => ({ ...dept }));
     },
   };
 }

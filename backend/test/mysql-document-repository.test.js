@@ -157,7 +157,13 @@ test('publishing a new version re-checks the context under lock and rejects stal
   const upload = await createSignedUpload(context, signer);
   const state = { currentVersionId: versionId, policyVersion: context.policyVersion, consumedAt: null };
   const { pool, events } = createFakeMysql((sql, args, events) => {
-    if (sql === 'SELECT folder_id AS folderId FROM Document WHERE document_id = ?') return [[{ folderId }]];
+    if (sql === 'SELECT folder_id AS folderId FROM Document WHERE document_id = ?') {
+      assert.ok(
+        events.lastIndexOf('begin') <= events.lastIndexOf('release'),
+        'folder lookup must run outside BEGIN so InnoDB snapshot is never created before Treatment_Folder FOR UPDATE',
+      );
+      return [[{ folderId }]];
+    }
     if (sql.includes('FROM Treatment_Folder')) {
       events.push('lock folder');
       return [[{ folder_id: folderId }]];
@@ -232,7 +238,13 @@ test('publishing a new version re-checks the context under lock and rejects stal
 
 function documentAccessHandler(roles, extra) {
   return (sql, args, events) => {
-    if (sql === 'SELECT folder_id AS folderId FROM Document WHERE document_id = ?') return [[{ folderId }]];
+    if (sql === 'SELECT folder_id AS folderId FROM Document WHERE document_id = ?') {
+      assert.ok(
+        events.lastIndexOf('begin') <= events.lastIndexOf('release'),
+        'folder lookup must run outside BEGIN so InnoDB snapshot is never created before Treatment_Folder FOR UPDATE',
+      );
+      return [[{ folderId }]];
+    }
     if (sql.includes('FROM Treatment_Folder')) return [[{ folder_id: folderId }]];
     if (sql.includes('FROM Folder_Membership WHERE folder_id = ? AND user_id = ?')) {
       return [roles[args[1]] ? [{ membershipId: '1', role: roles[args[1]], status: 'ACTIVE' }] : []];
@@ -268,10 +280,17 @@ test('metadata updates re-check the editor role and change only display fields',
   assert.equal(result.ciphertextSize, 64);
 });
 
-test('document deletion is owner-only and removes rows children-first', async () => {
+test('document deletion is owner-only, uses FOR UPDATE current read, queues durable object cleanup before commit, and removes rows children-first', async () => {
   const roles = { 5: 'OWNER', 7: 'EDITOR' };
-  const { pool, events } = createFakeMysql(documentAccessHandler(roles, (sql, _args, events) => {
-    if (sql.startsWith('SELECT r.storage_object_key')) return [[{ objectKey: 'a/1' }, { objectKey: 'b/2' }]];
+  const queuedKeys = [];
+  const { pool, events } = createFakeMysql(documentAccessHandler(roles, (sql, args, events) => {
+    if (sql.startsWith('SELECT r.storage_object_key')) {
+      assert.match(sql, /FOR UPDATE$/);
+      return [[{ objectKey: 'a/1' }, { objectKey: 'b/2' }]];
+    }
+    if (sql.startsWith('INSERT IGNORE INTO Pending_Object_Deletion')) {
+      queuedKeys.push(args[0]);
+    }
     if (sql.startsWith('DELETE FROM Document_Version')) assert.match(sql, /ORDER BY version_number DESC$/);
     events.push(sql.split(' ').slice(0, 3).join(' '));
     return [{ affectedRows: 1 }];
@@ -280,9 +299,76 @@ test('document deletion is owner-only and removes rows children-first', async ()
   assert.deepEqual(await repository.deleteDocument('7', documentId), { code: 'FORBIDDEN' });
   assert.deepEqual(await repository.deleteDocument('9', documentId), { code: 'DOCUMENT_NOT_FOUND' });
   events.length = 0;
+  queuedKeys.length = 0;
   assert.deepEqual(await repository.deleteDocument('5', documentId), { objectKeys: ['a/1', 'b/2'] });
+  assert.deepEqual(queuedKeys, ['a/1', 'b/2']);
   assert.deepEqual(events, [
-    'begin', 'DELETE e FROM', 'DELETE r FROM', 'UPDATE Document SET', 'DELETE FROM Document_Version',
-    'DELETE FROM Upload_Context', 'DELETE FROM Document', 'commit', 'release',
+    'begin', 'INSERT IGNORE INTO', 'INSERT IGNORE INTO', 'DELETE e FROM', 'DELETE r FROM',
+    'UPDATE Document SET', 'DELETE FROM Document_Version', 'DELETE FROM Upload_Context',
+    'DELETE FROM Document', 'commit', 'release',
   ]);
+});
+
+test('inTransaction marks error.commitUncertain=true when COMMIT ack is lost and skips rollback', async () => {
+  const roles = { 5: 'OWNER' };
+  const { pool, connection, events } = createFakeMysql(documentAccessHandler(roles, (sql) => {
+    if (sql.startsWith('SELECT r.storage_object_key')) return [[{ objectKey: 'a/1' }]];
+    return [{ affectedRows: 1 }];
+  }));
+  connection.commit = async () => {
+    events.push('commit-lost');
+    throw Object.assign(new Error('Connection lost after COMMIT'), { code: 'PROTOCOL_CONNECTION_LOST' });
+  };
+  const repository = createMysqlDocumentRepository(pool, { keyDirectory: {} });
+  await assert.rejects(
+    repository.deleteDocument('5', documentId),
+    (err) => err?.code === 'PROTOCOL_CONNECTION_LOST' && err?.commitUncertain === true,
+  );
+  assert.deepEqual(events.slice(-2), ['commit-lost', 'release']);
+  assert.equal(events.includes('rollback'), false);
+});
+
+test('isObjectKeyReferenced uses a transactional FOR SHARE locking read to wait on in-flight commits', async () => {
+  let exists = true;
+  const { pool, events } = createFakeMysql((sql, args) => {
+    assert.match(sql, /SELECT 1 AS referenced FROM Crypto_Revision WHERE storage_object_key = \? LIMIT 1 FOR SHARE$/);
+    assert.deepEqual(args, ['rev-1/obj-1']);
+    return [exists ? [{ referenced: 1 }] : []];
+  });
+  const repository = createMysqlDocumentRepository(pool, { keyDirectory: {} });
+  assert.equal(await repository.isObjectKeyReferenced('rev-1/obj-1'), true);
+  assert.deepEqual(events, ['begin', 'commit', 'release']);
+  exists = false;
+  events.length = 0;
+  assert.equal(await repository.isObjectKeyReferenced('rev-1/obj-1'), false);
+  assert.deepEqual(events, ['begin', 'commit', 'release']);
+});
+
+test('reserveObjectUpload locks folder FOR SHARE, blocks when deleting, and inserts deferred outbox reservation', async () => {
+  let deleting = false;
+  const sqlSeen = [];
+  const { pool, events } = createFakeMysql((sql) => {
+    sqlSeen.push(sql);
+    if (sql.includes('FROM Treatment_Folder')) {
+      assert.match(sql, /FOR SHARE$/);
+      return [[{ folder_id: folderId }]];
+    }
+    if (sql.includes('FROM Folder_Deletion_Operation')) {
+      assert.match(sql, /FOR SHARE$/);
+      return [deleting ? [{ deleting: 1 }] : []];
+    }
+    if (sql.startsWith('INSERT INTO Pending_Object_Deletion')) {
+      assert.match(sql, /INTERVAL 15 MINUTE/);
+      return [{ affectedRows: 1 }];
+    }
+    return [{ affectedRows: 1 }];
+  });
+  const repository = createMysqlDocumentRepository(pool, { keyDirectory: {} });
+  assert.deepEqual(await repository.reserveObjectUpload({ objectKey: 'rev/1', folderId }), { ok: true, folderId });
+  assert.deepEqual(events, ['begin', 'commit', 'release']);
+
+  deleting = true;
+  events.length = 0;
+  assert.deepEqual(await repository.reserveObjectUpload({ objectKey: 'rev/2', folderId }), { code: 'FOLDER_NOT_READY' });
+  assert.deepEqual(events, ['begin', 'rollback', 'release']);
 });

@@ -41,8 +41,10 @@ function createFolderPolicyVerifiers({ lookupActiveSigningKey, canReceiveFolderK
       if (!verifySignature(publicKey, { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context }, ownerSignature)) {
         return false;
       }
-      return context.action !== 'ADD_MEMBER'
-        || await canReceiveFolderKeys(connection, context.target.userId) === true;
+      if (context.action === 'ADD_MEMBER' && await canReceiveFolderKeys(connection, context.target.userId) !== true) {
+        return { code: 'MEMBER_KEYS_UNAVAILABLE' };
+      }
+      return true;
     },
   };
 }

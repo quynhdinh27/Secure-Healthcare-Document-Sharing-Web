@@ -1,59 +1,162 @@
-import { ApiError } from './errors';
+import { ApiError } from './errors.js';
 
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
-const BASE = import.meta.env.VITE_API_BASE || '/api/v1';
-// CONTRACT: tên header CSRF cần chốt với nhóm Auth
-const CSRF_HEADER = import.meta.env.VITE_CSRF_HEADER || 'X-CSRF-Token';
+export const USE_MOCK = import.meta.env?.VITE_USE_MOCK === 'true';
+const BASE = import.meta.env?.VITE_API_BASE || '/api/v1';
+const CSRF_HEADER = import.meta.env?.VITE_CSRF_HEADER || 'X-CSRF-Token';
 
 let csrfToken = null;
+let csrfInFlight = null;
+let authEpoch = 0;
 let onUnauthorized = () => {};
-export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
 
-async function loadCsrf(force = false) {
+export const getAuthEpoch = () => authEpoch;
+export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
+export const setCsrfToken = (token) => { csrfToken = token || null; };
+export const clearClientAuthState = () => {
+  authEpoch += 1;
+  csrfToken = null;
+  csrfInFlight = null;
+  try {
+    sessionStorage.removeItem('medshare.lastFolder');
+  } catch { /* ignore storage errors */ }
+};
+
+function abortError() {
+  return typeof DOMException !== 'undefined'
+    ? new DOMException('The operation was aborted.', 'AbortError')
+    : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function loadCsrf(force = false, signal = undefined) {
+  if (signal?.aborted) throw abortError();
   if (csrfToken && !force) return csrfToken;
-  const res = await fetch(`${BASE}/auth/csrf`, { credentials: 'include' });
-  const body = await res.json().catch(() => ({}));
-  csrfToken = body.csrfToken ?? body.token ?? null; // CONTRACT: tên field token
-  return csrfToken;
+  const epoch = authEpoch;
+  if (csrfInFlight && csrfInFlight.epoch === epoch) {
+    return raceWithSignal(csrfInFlight.promise, signal);
+  }
+  // Never bind an individual caller's AbortSignal to the shared single-flight CSRF fetch,
+  // otherwise one caller navigating away would abort unrelated concurrent mutations.
+  const promise = (async () => {
+    const res = await fetch(`${BASE}/auth/csrf`, { credentials: 'include' });
+    const body = await res.json().catch(() => ({}));
+    const token = body.csrfToken ?? body.token ?? null;
+    if (authEpoch === epoch) csrfToken = token;
+    return token;
+  })();
+  csrfInFlight = { epoch, promise };
+  const clearInFlight = () => {
+    if (csrfInFlight?.promise === promise) csrfInFlight = null;
+  };
+  promise.then(clearInFlight, clearInFlight);
+  return raceWithSignal(promise, signal);
 }
 
 /**
- * request(method, path, { query, body, raw })
+ * request(method, path, { query, body, raw, headers, signal, isActive, authEpoch })
  *  - body: object (JSON) hoặc FormData (multipart)
  *  - raw: 'blob' | 'response' để lấy dữ liệu nhị phân / multipart
+ *  - isActive: optional guard checked again before dispatch after a CSRF refresh
+ *  - authEpoch: optional session epoch pin; aborts before sending if session changed
  */
-export async function request(method, path, { query, body, raw, headers } = {}) {
+export async function request(method, path, { query, body, raw, headers, signal, isActive = () => true, authEpoch: pinnedEpoch } = {}) {
+  const active = () => !signal?.aborted && (pinnedEpoch == null || pinnedEpoch === authEpoch) && isActive();
+  if (!active()) throw abortError();
   if (USE_MOCK) {
     const { mockHandle } = await import('./mock.js');
-    return mockHandle(method, path, { query, body, headers });
+    const out = await mockHandle(method, path, { query, body, headers, isActive: active });
+    if (!active()) throw abortError();
+    return out;
   }
-  return doFetch(method, path, { query, body, raw, headers }, true);
+  return doFetch(method, path, { query, body, raw, headers, signal, isActive }, true, pinnedEpoch ?? authEpoch, pinnedEpoch != null);
 }
 
-async function doFetch(method, path, { query, body, raw, headers: extra }, canRetry) {
+async function doFetch(method, path, { query, body, raw, headers: extra, signal, isActive }, canRetry, reqEpoch, isPinned = false) {
+  const isAuthTransition = path === '/auth/login' || path === '/auth/logout';
+  const checkStale = () => {
+    if (signal?.aborted || !isActive() || (isPinned && !isAuthTransition && authEpoch !== reqEpoch)) {
+      throw abortError();
+    }
+  };
+  checkStale();
   const qs = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, v]) => v != null && v !== '')) : '';
   const headers = { ...extra };
-  const init = { method, credentials: 'include', headers };
+  const init = { method, credentials: 'include', headers, signal };
   if (method !== 'GET' && method !== 'HEAD') {
-    const token = await loadCsrf();
+    const token = await loadCsrf(false, signal);
+    checkStale();
     if (token) headers[CSRF_HEADER] = token;
   }
   if (body instanceof FormData) init.body = body;
-  else if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
 
   const res = await fetch(`${BASE}${path}${qs}`, init);
   if (res.ok) {
+    checkStale();
     if (raw === 'response') return res;
-    if (raw === 'blob') return res.blob();
+    if (raw === 'blob') {
+      const blob = await res.blob();
+      checkStale();
+      return blob;
+    }
     if (res.status === 204) return null;
-    return (res.headers.get('content-type') || '').includes('json') ? res.json() : res.text();
+    const isJson = (res.headers.get('content-type') || '').includes('json');
+    const data = isJson ? await res.json() : await res.text();
+    checkStale();
+    if (path === '/auth/login' && data?.csrfToken) {
+      authEpoch += 1;
+      csrfToken = data.csrfToken;
+      csrfInFlight = null;
+    }
+    if (path === '/auth/logout') {
+      clearClientAuthState();
+    }
+    const maxBytesHeader = res.headers.get('x-max-upload-bytes');
+    if (maxBytesHeader && data && typeof data === 'object' && !Array.isArray(data)) {
+      const parsed = Number(maxBytesHeader);
+      if (Number.isFinite(parsed) && parsed > 0) data.maxCiphertextBytes = parsed;
+    }
+    return data;
   }
-  const err = new ApiError(res.status, await res.json().catch(() => ({})));
-  if (res.status === 403 && /csrf/i.test(err.code || err.message) && canRetry) {
-    await loadCsrf(true);
-    return doFetch(method, path, { query, body, raw, headers: extra }, false);
+  const errBody = await res.json().catch(() => ({}));
+  checkStale();
+  const err = new ApiError(res.status, errBody);
+  if (res.status === 403 && /csrf/i.test(err.code || err.message) && canRetry && authEpoch === reqEpoch) {
+    await loadCsrf(true, signal);
+    if (signal?.aborted || authEpoch !== reqEpoch) throw isPinned ? abortError() : err;
+    return doFetch(method, path, { query, body, raw, headers: extra, signal, isActive }, false, reqEpoch, isPinned);
   }
-  if (res.status === 401 && !path.startsWith('/auth/login')) onUnauthorized();
+  const isCredentialOrBootstrapCheck = path.startsWith('/auth/login')
+    || path === '/auth/me'
+    || (path.startsWith('/auth/reauthenticate') && err.code !== 'UNAUTHENTICATED');
+  if (res.status === 401 && !isCredentialOrBootstrapCheck && !signal?.aborted && authEpoch === reqEpoch) {
+    clearClientAuthState();
+    onUnauthorized(reqEpoch);
+  }
+  if (isPinned && authEpoch !== reqEpoch) {
+    throw abortError();
+  }
   throw err;
 }
 

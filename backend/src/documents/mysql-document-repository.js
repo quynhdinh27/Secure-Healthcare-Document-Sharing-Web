@@ -147,10 +147,10 @@ async function issueUploadContext(connection, { userId, folderId, request, keyDi
   return { ...context, recipients };
 }
 
-async function publishVersion(connection, input, keyDirectory) {
+async function publishVersion(connection, input, keyDirectory, resolvedFolderId) {
   const { userId, purpose } = input;
   const hidden = purpose === 'NEW_VERSION' ? { code: 'DOCUMENT_NOT_FOUND' } : { code: 'FORBIDDEN' };
-  const folderId = purpose === 'NEW_VERSION' ? await findDocumentFolder(connection, input.documentId) : input.folderId;
+  const folderId = purpose === 'NEW_VERSION' ? resolvedFolderId : input.folderId;
   if (!folderId) return hidden;
   const membership = await lockMembership(connection, folderId, userId);
   if (!membership) return hidden;
@@ -186,7 +186,8 @@ async function publishVersion(connection, input, keyDirectory) {
   if (verified.code) return verified;
   if (purpose === 'NEW_VERSION') {
     const [[document]] = await connection.execute(
-      'SELECT current_version_id AS currentVersionId FROM Document WHERE document_id = ? FOR UPDATE', [context.documentId],
+      'SELECT current_version_id AS currentVersionId FROM Document WHERE document_id = ? AND folder_id = ? FOR UPDATE',
+      [context.documentId, folderId],
     );
     if (!document) return { code: 'DOCUMENT_NOT_FOUND' };
     if (document.currentVersionId !== context.baseVersionId) {
@@ -224,6 +225,12 @@ async function publishVersion(connection, input, keyDirectory) {
     'UPDATE Document SET current_version_id = ?, updated_at = UTC_TIMESTAMP(3) WHERE document_id = ?',
     [context.versionId, context.documentId],
   );
+  if (input.reservedObject) {
+    await connection.execute(
+      'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',
+      [input.objectKey],
+    );
+  }
   const [consumed] = await connection.execute(
     'UPDATE Upload_Context SET consumed_at = UTC_TIMESTAMP(3) WHERE context_id = ? AND consumed_at IS NULL',
     [context.contextId],
@@ -232,23 +239,25 @@ async function publishVersion(connection, input, keyDirectory) {
   return { documentId: context.documentId, versionId: context.versionId, revisionId: context.revisionId, versionNumber };
 }
 
-// Shared start of document writes: find the folder, lock folder + membership,
-// check the role, then lock the document row.
-async function lockDocumentForAction(connection, userId, documentId, action) {
-  const folderId = await findDocumentFolder(connection, documentId);
+// Shared start of document writes: folderId is resolved on the pool BEFORE BEGIN
+// so no non-locking SELECT ever creates an InnoDB REPEATABLE READ snapshot before
+// Treatment_Folder FOR UPDATE is held. Inside the transaction we lock folder ->
+// membership -> document (re-checking folder_id under lock).
+async function lockDocumentForAction(connection, userId, folderId, documentId, action) {
   if (!folderId) return { code: 'DOCUMENT_NOT_FOUND' };
   const membership = await lockMembership(connection, folderId, userId);
   if (!membership) return { code: 'DOCUMENT_NOT_FOUND' };
   if (!hasFolderPermission(membership, action)) return { code: 'FORBIDDEN' };
   const [[document]] = await connection.execute(
-    'SELECT document_id FROM Document WHERE document_id = ? FOR UPDATE', [documentId],
+    'SELECT document_id FROM Document WHERE document_id = ? AND folder_id = ? FOR UPDATE',
+    [documentId, folderId],
   );
   if (!document) return { code: 'DOCUMENT_NOT_FOUND' };
   return { folderId };
 }
 
-async function updateMetadata(connection, userId, documentId, changes) {
-  const locked = await lockDocumentForAction(connection, userId, documentId, 'updateDocument');
+async function updateMetadata(connection, userId, folderId, documentId, changes) {
+  const locked = await lockDocumentForAction(connection, userId, folderId, documentId, 'updateDocument');
   if (locked.code) return locked;
   const columns = [];
   const values = [];
@@ -268,16 +277,31 @@ async function updateMetadata(connection, userId, documentId, changes) {
   return toDocument(row);
 }
 
-async function removeDocument(connection, userId, documentId) {
-  const locked = await lockDocumentForAction(connection, userId, documentId, 'deleteDocument');
+async function removeDocument(connection, userId, folderId, documentId) {
+  const locked = await lockDocumentForAction(connection, userId, folderId, documentId, 'deleteDocument');
   if (locked.code) return locked;
   const state = await readFolderState(connection, locked.folderId);
   if (!state.ready) return { code: 'FOLDER_NOT_READY' };
+  // Locking read (FOR UPDATE) forces an InnoDB current read after Treatment_Folder
+  // and Document locks are held, preventing REPEATABLE READ snapshot skew from
+  // missing revisions committed concurrently before lock acquisition.
   const [objects] = await connection.execute(`
     SELECT r.storage_object_key AS objectKey FROM Crypto_Revision AS r
     INNER JOIN Document_Version AS v ON v.version_id = r.version_id
     WHERE v.document_id = ?
+    FOR UPDATE
   `, [documentId]);
+  // Durably record every ciphertext object key in the cleanup outbox BEFORE deleting
+  // Crypto_Revision rows and committing, so a storage outage or process crash after
+  // commit can never orphan ciphertext objects.
+  for (const { objectKey } of objects) {
+    if (objectKey) {
+      await connection.execute(`
+        INSERT IGNORE INTO Pending_Object_Deletion (storage_object_key, folder_id, document_id)
+        VALUES (?, ?, ?)
+      `, [objectKey, locked.folderId, documentId]);
+    }
+  }
   await connection.execute(`
     DELETE e FROM DEK_Envelope AS e
     INNER JOIN Crypto_Revision AS r ON r.revision_id = e.revision_id
@@ -294,7 +318,9 @@ async function removeDocument(connection, userId, documentId) {
   await connection.execute('DELETE FROM Document_Version WHERE document_id = ? ORDER BY version_number DESC', [documentId]);
   await connection.execute('DELETE FROM Upload_Context WHERE document_id = ?', [documentId]);
   await connection.execute('DELETE FROM Document WHERE document_id = ?', [documentId]);
-  return { objectKeys: objects.map(({ objectKey }) => objectKey) };
+  const out = { objectKeys: objects.map(({ objectKey }) => objectKey) };
+  Object.defineProperty(out, '_audit', { value: { folderId: locked.folderId, documentId }, enumerable: false });
+  return out;
 }
 
 function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSeconds = 600 } = {}) {
@@ -302,14 +328,23 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
 
   async function inTransaction(operation) {
     const connection = await pool.getConnection();
+    let commitAttempted = false;
     try {
       await connection.beginTransaction();
       const result = await operation(connection);
-      if (result.code) await connection.rollback();
-      else await connection.commit();
+      if (result.code) {
+        await connection.rollback();
+      } else {
+        commitAttempted = true;
+        await connection.commit();
+      }
       return result;
     } catch (error) {
-      await connection.rollback();
+      if (commitAttempted) {
+        if (error && typeof error === 'object') error.commitUncertain = true;
+      } else {
+        await connection.rollback().catch(() => {});
+      }
       throw error;
     } finally {
       connection.release();
@@ -319,6 +354,7 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
   async function findReadableRevision(userId, versionId) {
     const [[row]] = await pool.execute(`
       SELECT v.version_id AS versionId, d.document_id AS documentId, d.folder_id AS folderId,
+             v.author_key_id AS authorKeyId,
              m.role, m.status, p.policy_version AS policyVersion, j.status AS rotationStatus,
              o.folder_id IS NOT NULL AS deleting, r.revision_id AS revisionId,
              r.storage_object_key AS objectKey, r.ciphertext_size AS ciphertextSize,
@@ -407,7 +443,7 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
       if (access.code) return access;
       const signer = await keyDirectory.getSigningKeyById(pool, access.signerKeyId);
       const { manifest, signature } = parseJson(access.signedManifest);
-      return {
+      const result = {
         versionId: access.versionId,
         documentId: access.documentId,
         folderId: access.folderId,
@@ -417,6 +453,37 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
         signer: { userId: signer.userId, keyId: signer.keyId, publicKeyJwk: signer.publicKeyJwk },
         envelope: { keyId: access.recipientKeyId, wrappedDek: Buffer.from(access.wrappedDek).toString('base64url') },
       };
+      if (access.authorKeyId) {
+        const authorKey = access.authorKeyId === access.signerKeyId
+          ? signer
+          : await keyDirectory.getSigningKeyById(pool, access.authorKeyId);
+        if (authorKey) {
+          result.author = { userId: authorKey.userId, keyId: authorKey.keyId, publicKeyJwk: authorKey.publicKeyJwk };
+        }
+      }
+      return result;
+    },
+
+    async canUploadToFolder(userId, folderId) {
+      const [[membership]] = await pool.execute(`
+        SELECT role, status FROM Folder_Membership
+        WHERE folder_id = ? AND user_id = ? AND status = 'ACTIVE'
+      `, [folderId, userId]);
+      return hasFolderPermission(membership, 'upload');
+    },
+
+    async canUploadVersionForDocument(userId, documentId) {
+      // Single joined query: returns DOCUMENT_NOT_FOUND for BOTH nonexistent documents AND
+      // non-members (zero existence oracle), and FORBIDDEN only for active members lacking upload role.
+      const [[row]] = await pool.execute(`
+        SELECT m.role, m.status
+        FROM Document AS d
+        INNER JOIN Folder_Membership AS m
+          ON m.folder_id = d.folder_id AND m.user_id = ? AND m.status = 'ACTIVE'
+        WHERE d.document_id = ?
+      `, [userId, documentId]);
+      if (!row) return { code: 'DOCUMENT_NOT_FOUND' };
+      return hasFolderPermission(row, 'upload') ? { ok: true } : { code: 'FORBIDDEN' };
     },
 
     async getVersionContentForUser(userId, versionId, revisionId) {
@@ -425,7 +492,9 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
       if (revisionId && revisionId !== access.revisionId) {
         return { code: 'REVISION_CHANGED', revisionId: access.revisionId };
       }
-      return { revisionId: access.revisionId, objectKey: access.objectKey, ciphertextSize: Number(access.ciphertextSize) };
+      const out = { revisionId: access.revisionId, objectKey: access.objectKey, ciphertextSize: Number(access.ciphertextSize) };
+      Object.defineProperty(out, '_audit', { value: { folderId: access.folderId, documentId: access.documentId }, enumerable: false });
+      return out;
     },
 
     createUploadContext(userId, folderId, request) {
@@ -434,16 +503,89 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
       }));
     },
 
-    publishUpload(input) {
-      return inTransaction((connection) => publishVersion(connection, input, keyDirectory));
+    async publishUpload(input) {
+      const resolvedFolderId = input.purpose === 'NEW_VERSION'
+        ? await findDocumentFolder(pool, input.documentId)
+        : input.folderId;
+      if (!resolvedFolderId) {
+        return input.purpose === 'NEW_VERSION' ? { code: 'DOCUMENT_NOT_FOUND' } : { code: 'FORBIDDEN' };
+      }
+      return inTransaction((connection) => publishVersion(connection, input, keyDirectory, resolvedFolderId));
     },
 
-    updateDocumentMetadata(userId, documentId, changes) {
-      return inTransaction((connection) => updateMetadata(connection, userId, documentId, changes));
+    async updateDocumentMetadata(userId, documentId, changes) {
+      const folderId = await findDocumentFolder(pool, documentId);
+      if (!folderId) return { code: 'DOCUMENT_NOT_FOUND' };
+      return inTransaction((connection) => updateMetadata(connection, userId, folderId, documentId, changes));
     },
 
-    deleteDocument(userId, documentId) {
-      return inTransaction((connection) => removeDocument(connection, userId, documentId));
+    async deleteDocument(userId, documentId) {
+      const folderId = await findDocumentFolder(pool, documentId);
+      if (!folderId) return { code: 'DOCUMENT_NOT_FOUND' };
+      return inTransaction((connection) => removeDocument(connection, userId, folderId, documentId));
+    },
+
+    async isObjectKeyReferenced(objectKey) {
+      // Locking read (FOR SHARE) on uq_revision_object waits for any in-flight
+      // transaction still committing or rolling back storage_object_key before
+      // deciding whether the ciphertext object is safe to discard.
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [[row]] = await connection.execute(
+          'SELECT 1 AS referenced FROM Crypto_Revision WHERE storage_object_key = ? LIMIT 1 FOR SHARE',
+          [objectKey],
+        );
+        await connection.commit();
+        return Boolean(row);
+      } catch (error) {
+        await connection.rollback().catch(() => {});
+        throw error;
+      } finally {
+        connection.release();
+      }
+    },
+
+    async reserveObjectUpload({ objectKey, folderId = null, documentId = null }) {
+      const resolvedFolderId = folderId ?? (documentId ? await findDocumentFolder(pool, documentId) : null);
+      if (!resolvedFolderId) {
+        return documentId ? { code: 'DOCUMENT_NOT_FOUND' } : { code: 'FORBIDDEN' };
+      }
+      return inTransaction(async (connection) => {
+        // Shared folder lock serializes against beginFolderDeletion / executeFolderDeletion
+        // finalize (Treatment_Folder FOR UPDATE) without blocking concurrent uploads.
+        const [[folder]] = await connection.execute(
+          'SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR SHARE',
+          [resolvedFolderId],
+        );
+        if (!folder) return documentId ? { code: 'DOCUMENT_NOT_FOUND' } : { code: 'FORBIDDEN' };
+        const [[deleting]] = await connection.execute(
+          'SELECT 1 AS deleting FROM Folder_Deletion_Operation WHERE folder_id = ? LIMIT 1 FOR SHARE',
+          [resolvedFolderId],
+        );
+        if (deleting) return { code: 'FOLDER_NOT_READY' };
+        await connection.execute(`
+          INSERT INTO Pending_Object_Deletion (storage_object_key, folder_id, document_id, next_retry_at)
+          VALUES (?, ?, NULL, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE))
+        `, [objectKey, resolvedFolderId]);
+        return { ok: true, folderId: resolvedFolderId };
+      });
+    },
+
+    async acknowledgeObjectDeleted(objectKey) {
+      await pool.execute(
+        'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',
+        [objectKey],
+      );
+    },
+
+    async enqueuePendingObjectDeletion({ objectKey, folderId = null, documentId = null }) {
+      if (!objectKey) return;
+      await pool.execute(`
+        INSERT INTO Pending_Object_Deletion (storage_object_key, folder_id, document_id, next_retry_at)
+        VALUES (?, ?, ?, UTC_TIMESTAMP(3))
+        ON DUPLICATE KEY UPDATE next_retry_at = UTC_TIMESTAMP(3)
+      `, [objectKey, folderId, documentId]);
     },
   };
 }

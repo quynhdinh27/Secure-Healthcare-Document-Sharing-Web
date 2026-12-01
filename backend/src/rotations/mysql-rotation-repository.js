@@ -1,6 +1,7 @@
 const canonicalize = require('canonicalize');
 const { sha256Hex, verifyDocumentUpload, verifyManifestSignature } = require('../documents/document-manifest');
 const { lockRotationForUser } = require('../folders/mysql-folder-repository');
+const { isFullyStaged, readStagedCounts, stagedKeysAreCurrent } = require('./rotation-progress');
 
 const PAGE_SIZE = 100;
 const parseJson = (value) => typeof value === 'string' ? JSON.parse(value) : value;
@@ -39,7 +40,7 @@ async function readRecipients(connection, folderId) {
   // Lock account and key rows while staging or publishing. Key activation uses an exclusive account lock.
   const [rows] = await connection.execute(`
     SELECT CAST(m.user_id AS CHAR) AS userId, CAST(m.membership_id AS CHAR) AS membershipId,
-           k.key_id AS keyId, k.public_key_jwk AS publicKeyJwk
+           k.key_id AS keyId, k.fingerprint, k.public_key_jwk AS publicKeyJwk
     FROM Folder_Membership AS m
     INNER JOIN \`User\` AS u ON u.user_id = m.user_id
     LEFT JOIN User_Key AS k ON k.user_id = u.user_id AND u.account_status = 'ACTIVE'
@@ -66,28 +67,44 @@ async function readActiveSigner(connection, userId) {
 function createMysqlRotationRepository(pool, keyDirectory) {
   async function withJob({ userId, rotationId, generation }, access, operation) {
     const connection = await pool.getConnection();
+    let commitAttempted = false;
     try {
       await connection.beginTransaction();
       const job = await lockRotationForUser(connection, userId, rotationId);
+      const retry = access === 'retry';
+      const ownerOnly = access === 'owner' || access === 'reviewRenewal' || retry;
+      const needsActiveLease = access !== 'reviewRenewal' && access !== 'progress';
       let result;
       if (!job) result = { code: 'ROTATION_NOT_FOUND' };
-      else if (access === 'owner' && job.role !== 'OWNER') result = { code: 'FORBIDDEN' };
-      else if (job.generation !== generation) result = { code: 'LEASE_EXPIRED' };
+      else if (ownerOnly && job.role !== 'OWNER') result = { code: 'FORBIDDEN' };
+      else if (!retry && job.generation !== generation) result = { code: 'LEASE_EXPIRED' };
       else if (!await isCurrentJob(connection, job.folderId, job.policyVersion)) result = { code: 'ROTATION_NOT_CURRENT' };
+      else if (retry) {
+        result = job.status === 'FAILED' ? await operation(connection, job) : { code: 'ROTATION_NOT_RETRYABLE' };
+      }
       else if (access === 'owner' && job.status === 'COMPLETED') {
         result = { rotationId, status: 'COMPLETED' };
-      } else if (job.status !== 'IN_PROGRESS' || Number(job.leaseActive) !== 1
+        Object.defineProperty(result, '_audit', { value: { folderId: job.folderId, alreadyCompleted: true }, enumerable: false });
+      } else if (job.status !== 'IN_PROGRESS' || (needsActiveLease && Number(job.leaseActive) !== 1)
           || (access === 'executor' && job.executorId !== userId)
           || (access === 'review' && job.role !== 'OWNER' && job.executorId !== userId)) {
         result = { code: 'LEASE_EXPIRED' };
       } else {
         result = await operation(connection, job);
       }
-      if (result.code) await connection.rollback();
-      else await connection.commit();
+      if (result.code) {
+        await connection.rollback();
+      } else {
+        commitAttempted = true;
+        await connection.commit();
+      }
       return result;
     } catch (error) {
-      await connection.rollback();
+      if (commitAttempted) {
+        if (error && typeof error === 'object') error.commitUncertain = true;
+      } else {
+        await connection.rollback().catch(() => {});
+      }
       throw error;
     } finally {
       connection.release();
@@ -108,8 +125,164 @@ function createMysqlRotationRepository(pool, keyDirectory) {
   }
 
   return {
+    retryFailed(input) {
+      return withJob(input, 'retry', async (connection, job) => {
+        // The next claim advances the generation before accepting any staged items.
+        const [updated] = await connection.execute(`
+          UPDATE Folder_Rotation_Job
+          SET status = 'PENDING', executor_id = NULL, lease_expires_at = NULL, finished_at = NULL
+          WHERE rotation_id = ? AND status = 'FAILED'
+        `, [input.rotationId]);
+        if (updated.affectedRows !== 1) return { code: 'ROTATION_NOT_RETRYABLE' };
+        return { rotationId: input.rotationId, folderId: job.folderId, status: 'PENDING' };
+      });
+    },
+
+    async isObjectKeyReferenced(objectKey) {
+      // Locking read (FOR SHARE) on uq_revision_object waits for any in-flight
+      // transaction still committing or rolling back storage_object_key before
+      // deciding whether the ciphertext object is safe to discard.
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [[row]] = await connection.execute(
+          'SELECT 1 AS referenced FROM Crypto_Revision WHERE storage_object_key = ? LIMIT 1 FOR SHARE',
+          [objectKey],
+        );
+        await connection.commit();
+        return Boolean(row);
+      } catch (error) {
+        await connection.rollback().catch(() => {});
+        throw error;
+      } finally {
+        connection.release();
+      }
+    },
+
+    renewReviewLease(input) {
+      return withJob(input, 'reviewRenewal', async (connection, job) => {
+        const preparation = { rotationId: input.rotationId, ...job };
+        const counts = await readStagedCounts(connection, preparation);
+        if (!isFullyStaged(counts)) return { code: 'ROTATION_INCOMPLETE' };
+        if (!await stagedKeysAreCurrent(connection, preparation)) return { code: 'ROTATION_RESULT_STALE' };
+        if (!await canReadRotationSources({
+          connection, userId: input.userId, folderId: job.folderId, policyVersion: job.policyVersion,
+        })) {
+          return { code: 'ROTATION_SOURCE_UNAVAILABLE' };
+        }
+        const [updated] = await connection.execute(`
+          UPDATE Folder_Rotation_Job
+          SET lease_expires_at = UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE
+          WHERE rotation_id = ? AND generation = ? AND status = 'IN_PROGRESS'
+        `, [input.rotationId, input.generation]);
+        if (updated.affectedRows !== 1) return { code: 'LEASE_EXPIRED' };
+        const [[lease]] = await connection.execute(`
+          SELECT generation, DATE_FORMAT(lease_expires_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS leaseExpiresAt
+          FROM Folder_Rotation_Job WHERE rotation_id = ? FOR SHARE
+        `, [input.rotationId]);
+        return {
+          rotationId: input.rotationId,
+          generation: lease?.generation ?? input.generation,
+          leaseExpiresAt: lease?.leaseExpiresAt ?? null,
+          status: 'IN_PROGRESS',
+        };
+      });
+    },
+
+    async reserveObjectUpload({ objectKey, rotationId, userId }) {
+      const [[job]] = await pool.execute(`
+        SELECT j.folder_id AS folderId
+        FROM Folder_Rotation_Job AS j
+        INNER JOIN Folder_Membership AS m
+          ON m.folder_id = j.folder_id AND m.user_id = ? AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
+        WHERE j.rotation_id = ?
+      `, [userId, rotationId]);
+      if (!job) return { code: 'ROTATION_NOT_FOUND' };
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [[folder]] = await connection.execute(
+          'SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR SHARE',
+          [job.folderId],
+        );
+        if (!folder) {
+          await connection.rollback();
+          return { code: 'ROTATION_NOT_FOUND' };
+        }
+        const [[deleting]] = await connection.execute(
+          'SELECT 1 AS deleting FROM Folder_Deletion_Operation WHERE folder_id = ? LIMIT 1 FOR SHARE',
+          [job.folderId],
+        );
+        if (deleting) {
+          await connection.rollback();
+          return { code: 'ROTATION_NOT_CURRENT' };
+        }
+        await connection.execute(`
+          INSERT INTO Pending_Object_Deletion (storage_object_key, folder_id, document_id, next_retry_at)
+          VALUES (?, ?, NULL, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 15 MINUTE))
+        `, [objectKey, job.folderId]);
+        await connection.commit();
+        return { ok: true, folderId: job.folderId };
+      } catch (error) {
+        await connection.rollback().catch(() => {});
+        throw error;
+      } finally {
+        connection.release();
+      }
+    },
+
+    async acknowledgeObjectDeleted(objectKey) {
+      await pool.execute(
+        'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',
+        [objectKey],
+      );
+    },
+
+    async enqueuePendingObjectDeletion({ objectKey, folderId = null }) {
+      if (!objectKey) return;
+      await pool.execute(`
+        INSERT INTO Pending_Object_Deletion (storage_object_key, folder_id, document_id, next_retry_at)
+        VALUES (?, ?, NULL, UTC_TIMESTAMP(3))
+        ON DUPLICATE KEY UPDATE next_retry_at = UTC_TIMESTAMP(3)
+      `, [objectKey, folderId]);
+    },
+
+    async canStageItem({ userId, rotationId, generation, itemId }) {
+      const [[job]] = await pool.execute(`
+        SELECT j.folder_id AS folderId, j.policy_version AS policyVersion, j.status,
+               j.generation, CAST(j.executor_id AS CHAR) AS executorId,
+               j.lease_expires_at > UTC_TIMESTAMP(3) AS leaseActive,
+               m.role
+        FROM Folder_Rotation_Job AS j
+        INNER JOIN Folder_Membership AS m
+          ON m.folder_id = j.folder_id AND m.user_id = ? AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
+        WHERE j.rotation_id = ?
+      `, [userId, rotationId]);
+      if (!job) return { code: 'ROTATION_NOT_FOUND' };
+      if (job.generation !== generation || job.status !== 'IN_PROGRESS'
+          || Number(job.leaseActive) !== 1 || job.executorId !== String(userId)) {
+        return { code: 'LEASE_EXPIRED' };
+      }
+      let sourceCiphertextSize = 0;
+      if (itemId) {
+        const [[src]] = await pool.execute(`
+          SELECT r.ciphertext_size AS ciphertextSize
+          FROM Document AS d
+          INNER JOIN Document_Version AS v ON v.document_id = d.document_id
+          INNER JOIN Crypto_Revision AS r ON r.version_id = v.version_id AND r.status = 'ACTIVE'
+          WHERE d.folder_id = ? AND v.version_id = ?
+        `, [job.folderId, itemId]);
+        sourceCiphertextSize = Number(src?.ciphertextSize ?? 0);
+      }
+      return { ok: true, folderId: job.folderId, sourceCiphertextSize };
+    },
+
     async readProgress(input) {
-      return withJob(input, 'review', async (connection, job) => {
+      return withJob(input, 'progress', async (connection, job) => {
+        const preparation = { rotationId: input.rotationId, ...job };
+        const counts = await readStagedCounts(connection, preparation);
+        const awaitingOwner = isFullyStaged(counts) && await stagedKeysAreCurrent(connection, preparation);
+        if (job.role !== 'OWNER' && job.executorId !== input.userId) return { awaitingOwner };
         const [items] = await connection.query(`
           SELECT v.version_id AS itemId, d.document_name AS title, v.version_number AS versionNumber,
                  CASE WHEN r.revision_id IS NULL THEN 'PENDING' ELSE 'STAGED' END AS status
@@ -120,18 +293,7 @@ function createMysqlRotationRepository(pool, keyDirectory) {
           WHERE d.folder_id = ?
           ORDER BY v.version_id LIMIT ?
         `, [input.rotationId, input.generation, job.folderId, PAGE_SIZE]);
-        const [[counts]] = await connection.execute(`
-          SELECT COUNT(*) AS total, COUNT(r.revision_id) AS done
-          FROM Document AS d
-          INNER JOIN Document_Version AS v ON v.document_id = d.document_id
-          LEFT JOIN Crypto_Revision AS r ON r.version_id = v.version_id
-            AND r.rotation_id = ? AND r.rotation_generation = ? AND r.status = 'STAGED'
-          WHERE d.folder_id = ?
-          FOR SHARE
-        `, [input.rotationId, input.generation, job.folderId]);
-        const total = Number(counts.total);
-        const done = Number(counts.done);
-        return { items, total, done, canCommit: job.role === 'OWNER' && total > 0 && total === done };
+        return { items, ...counts, awaitingOwner, canCommit: job.role === 'OWNER' && awaitingOwner };
       });
     },
 
@@ -169,7 +331,8 @@ function createMysqlRotationRepository(pool, keyDirectory) {
           : "r.status = 'ACTIVE'";
         const values = staged ? [input.rotationId, input.generation] : [];
         const [[row]] = await connection.execute(`
-          SELECT d.document_id AS documentId, v.version_id AS versionId, r.revision_id AS revisionId,
+          SELECT d.document_id AS documentId, v.version_id AS versionId, v.author_key_id AS authorKeyId,
+                 r.revision_id AS revisionId,
                  r.storage_object_key AS objectKey, r.signed_manifest AS signedManifest, r.signer_key_id AS signerKeyId,
                  e.recipient_key_id AS recipientKeyId, e.wrapped_dek AS wrappedDek
           FROM Document AS d
@@ -185,12 +348,21 @@ function createMysqlRotationRepository(pool, keyDirectory) {
         `, [...values, input.userId, job.folderId, input.itemId]);
         if (!row) return { code: 'ROTATION_ITEM_NOT_FOUND' };
         const signer = await keyDirectory.getSigningKeyById(connection, row.signerKeyId);
-        return {
+        const evidence = {
           folderId: job.folderId, documentId: row.documentId, versionId: row.versionId,
           revisionId: row.revisionId, objectKey: row.objectKey, ...parseJson(row.signedManifest),
           signer: { userId: signer.userId, keyId: signer.keyId, publicKeyJwk: signer.publicKeyJwk },
           envelope: { keyId: row.recipientKeyId, wrappedDek: Buffer.from(row.wrappedDek).toString('base64url') },
         };
+        if (row.authorKeyId) {
+          const authorKey = row.authorKeyId === row.signerKeyId
+            ? signer
+            : await keyDirectory.getSigningKeyById(connection, row.authorKeyId);
+          if (authorKey) {
+            evidence.author = { userId: authorKey.userId, keyId: authorKey.keyId, publicKeyJwk: authorKey.publicKeyJwk };
+          }
+        }
+        return evidence;
       });
     },
 
@@ -252,6 +424,12 @@ function createMysqlRotationRepository(pool, keyDirectory) {
             VALUES (?, ?, ?, ?, ?)
           `, [context.revisionId, envelope.userId, envelope.membershipId, envelope.keyId, envelope.wrappedDek]);
         }
+        if (input.reservedObject) {
+          await connection.execute(
+            'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',
+            [input.objectKey],
+          );
+        }
         return { revisionId: context.revisionId };
       });
     },
@@ -309,7 +487,9 @@ function createMysqlRotationRepository(pool, keyDirectory) {
             UPDATE Crypto_Revision SET status = 'ACTIVE', activated_at = UTC_TIMESTAMP(3) WHERE revision_id = ?
           `, [row.revisionId]);
         }
-        return { rotationId: input.rotationId, status: 'COMPLETED' };
+        const out = { rotationId: input.rotationId, status: 'COMPLETED' };
+        Object.defineProperty(out, '_audit', { value: { folderId: job.folderId }, enumerable: false });
+        return out;
       });
     },
   };

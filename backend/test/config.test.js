@@ -27,6 +27,8 @@ test('config rejects unsafe or invalid settings', () => {
   assert.throws(() => loadConfig({ DB_PASSWORD: 'x', AUTH_MODE: 'invalid' }), /AUTH_MODE must be one of: session, dev/);
   assert.throws(() => loadConfig({ DB_PASSWORD: 'x', STORAGE_DRIVER: 's3' }), /STORAGE_DRIVER must be one of: local/);
   assert.throws(() => loadConfig({ DB_PASSWORD: 'x', MAX_UPLOAD_MB: '0' }), /MAX_UPLOAD_MB must be an integer/);
+  assert.throws(() => loadConfig({ DB_PASSWORD: 'x', MAX_UPLOAD_MB: '1025' }), /MAX_UPLOAD_MB must be an integer/);
+  assert.equal(loadConfig({ DB_PASSWORD: 'x', MAX_UPLOAD_MB: '256' }).maxUploadBytes, 256 * 1024 * 1024);
   assert.throws(() => loadConfig({ DB_PASSWORD: 'x', PORT: 'abc' }), /PORT must be an integer/);
   assert.throws(() => loadConfig({ DB_PASSWORD: 'x', UPLOAD_CONTEXT_TTL_SECONDS: '5' }), /UPLOAD_CONTEXT_TTL_SECONDS/);
 });

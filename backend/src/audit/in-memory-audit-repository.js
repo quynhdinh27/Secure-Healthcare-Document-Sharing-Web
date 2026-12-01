@@ -26,6 +26,28 @@ function createInMemoryAuditRepository() {
     async list() {
       return entries.map((entry) => structuredClone(entry));
     },
+
+    async query({
+      actorId = null, folderId = null, actionPrefixes = null, limit = 100, before = null,
+    } = {}) {
+      const matched = [];
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+      for (let i = entries.length - 1; i >= 0 && matched.length < safeLimit + 1; i -= 1) {
+        const entry = entries[i];
+        if (actorId != null && String(entry.actorId) !== String(actorId)) continue;
+        if (folderId != null && entry.folderId !== folderId) continue;
+        if (Array.isArray(actionPrefixes) && actionPrefixes.length > 0) {
+          if (!actionPrefixes.some((prefix) => String(entry.actionType || '').startsWith(prefix))) continue;
+        }
+        if (before) {
+          const cmpTime = String(entry.createdAt).localeCompare(String(before.createdAt));
+          if (cmpTime > 0) continue;
+          if (cmpTime === 0 && BigInt(entry.logId) >= BigInt(before.logId)) continue;
+        }
+        matched.push(structuredClone(entry));
+      }
+      return matched;
+    },
   };
 }
 

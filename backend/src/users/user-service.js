@@ -62,7 +62,7 @@ function createUserService({ userRepository, sessionRepository, auditService }) 
       return { users };
     },
 
-    async listAdminUsers({ query, status, accountType, page, pageSize }) {
+    async listAdminUsers({ query, status, accountType, departmentId, page, pageSize }) {
       const normalizedQuery = query === undefined ? '' : query.trim();
       if (normalizedQuery.length > 100) {
         throw validationError('query must be 100 characters or fewer.');
@@ -72,6 +72,9 @@ function createUserService({ userRepository, sessionRepository, auditService }) 
       }
       if (accountType !== undefined && accountType !== '' && !ALLOWED_ACCOUNT_TYPES.has(accountType)) {
         throw validationError('accountType must be STAFF or ADMIN.');
+      }
+      if (departmentId !== undefined && departmentId !== '' && !isValidBigIntId(departmentId)) {
+        throw validationError('departmentId must be a positive integer.');
       }
 
       let parsedPage = 1;
@@ -94,6 +97,7 @@ function createUserService({ userRepository, sessionRepository, auditService }) 
         query: normalizedQuery,
         status: status || null,
         accountType: accountType || null,
+        departmentId: departmentId || null,
         page: parsedPage,
         pageSize: parsedPageSize,
       });
@@ -314,6 +318,14 @@ function createUserService({ userRepository, sessionRepository, auditService }) 
       });
 
       return { user: safeUser };
+    },
+
+    async listDepartments() {
+      if (typeof userRepository.listDepartments !== 'function') {
+        return { departments: [] };
+      }
+      const departments = await userRepository.listDepartments();
+      return { departments };
     },
   };
 }

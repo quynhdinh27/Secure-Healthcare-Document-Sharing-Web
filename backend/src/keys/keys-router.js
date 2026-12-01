@@ -18,9 +18,15 @@ function sendResult(response, result, status = 200) {
   return response.status(status).json(result);
 }
 
-function createKeysRouter({ repository, verifyReauth }) {
+function createKeysRouter({ repository, verifyReauth, auditService = null }) {
   const router = express.Router();
   const json = express.json({ limit: '12kb' });
+  async function recordAudit(entry) {
+    if (!auditService || typeof auditService.record !== 'function') return;
+    await auditService.record(entry).catch((error) => {
+      console.error(`Audit write failed (${entry.actionType}): ${error?.message ?? error}`);
+    });
+  }
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'no-store');
     next();
@@ -43,19 +49,64 @@ function createKeysRouter({ repository, verifyReauth }) {
   });
   router.post('/', requireReauth, json, async (request, response) => {
     const { purpose, publicKey, publicKeyFingerprint } = request.body ?? {};
-    return sendResult(response, await repository.register(String(request.user.id), {
+    const result = await repository.register(String(request.user.id), {
       purpose, publicKey, publicKeyFingerprint,
-    }), 201);
+    });
+    if (!result.error) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'KEY_REGISTERED',
+        targetType: 'USER_KEY',
+        targetId: result.keyId ?? null,
+        result: 'SUCCESS',
+        details: { purpose },
+        ipAddress: request.ip ?? null,
+      });
+    }
+    return sendResult(response, result, 201);
   });
-  router.put('/:keyId/backup', requireReauth, json, async (request, response) => (
-    sendResult(response, await repository.saveBackup(String(request.user.id), request.params.keyId, request.body?.backup))
-  ));
-  router.get('/:keyId/backup', requireReauth, async (request, response) => (
-    sendResult(response, await repository.getBackup(String(request.user.id), request.params.keyId))
-  ));
-  router.post('/:keyId/activate', requireReauth, json, async (request, response) => (
-    sendResult(response, await repository.activate(String(request.user.id), request.params.keyId, request.body?.response))
-  ));
+  router.put('/:keyId/backup', requireReauth, json, async (request, response) => {
+    const result = await repository.saveBackup(String(request.user.id), request.params.keyId, request.body?.backup);
+    if (!result.error) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'KEY_BACKUP_SAVED',
+        targetType: 'USER_KEY',
+        targetId: request.params.keyId,
+        result: 'SUCCESS',
+        ipAddress: request.ip ?? null,
+      });
+    }
+    return sendResult(response, result);
+  });
+  router.get('/:keyId/backup', requireReauth, async (request, response) => {
+    const result = await repository.getBackup(String(request.user.id), request.params.keyId);
+    if (!result.error) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'KEY_BACKUP_FETCHED',
+        targetType: 'USER_KEY',
+        targetId: request.params.keyId,
+        result: 'SUCCESS',
+        ipAddress: request.ip ?? null,
+      });
+    }
+    return sendResult(response, result);
+  });
+  router.post('/:keyId/activate', requireReauth, json, async (request, response) => {
+    const result = await repository.activate(String(request.user.id), request.params.keyId, request.body?.response);
+    if (!result.error) {
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: 'KEY_ACTIVATED',
+        targetType: 'USER_KEY',
+        targetId: request.params.keyId,
+        result: 'SUCCESS',
+        ipAddress: request.ip ?? null,
+      });
+    }
+    return sendResult(response, result);
+  });
   return router;
 }
 

@@ -12,7 +12,7 @@ import { hashBytes, hashRecord, sha256 } from '../crypto/primitives/sha256';
 
 const SCHEMA = 5;
 const ROT_PURPOSE = 'rotation-item/v1';
-const BLOCKING = ['WAITING_FOR_KEY', 'WAITING_FOR_CLIENT', 'IN_PROGRESS', 'WAITING_FOR_OWNER', 'FAILED'];
+const BLOCKING = ['PENDING', 'WAITING_FOR_KEY', 'WAITING_FOR_CLIENT', 'IN_PROGRESS', 'WAITING_FOR_OWNER', 'FAILED'];
 const iso = (d) => new Date(d).toISOString();
 const uid = () => crypto.randomUUID();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,12 +21,71 @@ const json = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
 
 /* ---------------- persistence ---------------- */
 const idb = () => new Promise((res, rej) => { const r = indexedDB.open('medshare-mock', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-const dbGet = async () => { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('s').objectStore('s').get('state'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); };
-const dbPut = async (v) => { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').put(v, 'state'); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); };
-export async function resetMock() {
+const withMockLock = (fn) => (typeof navigator !== 'undefined' && navigator.locks?.request
+  ? navigator.locks.request('medshare:mock-db', fn)
+  : fn());
+function migrate(s) {
+  if (s?.v === 4) { // v4 → v5: event có actorUserId; bỏ event rotation khỏi audit
+    s.events.forEach((e) => { e.actorUserId ??= s.users.find((u) => u.name === e.actorName)?.userId; });
+    s.v = SCHEMA;
+  }
+  if (s?.v === SCHEMA) {
+    s.epoch ??= 'legacy-epoch';
+    return s;
+  }
+  return null;
+}
+const dbLoadOrSeed = async () => {
   const db = await idb();
-  await new Promise((res) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').clear(); t.oncomplete = res; });
-  sessionStorage.removeItem('mock.uid');
+  return new Promise((res, rej) => {
+    const t = db.transaction('s', 'readwrite');
+    const store = t.objectStore('s');
+    const q = store.get('state');
+    let out;
+    q.onsuccess = () => {
+      const existing = migrate(q.result);
+      if (existing) {
+        out = existing;
+      } else {
+        out = seed();
+        store.put(out, 'state');
+      }
+    };
+    t.oncomplete = () => res(out);
+    t.onerror = () => rej(t.error);
+  });
+};
+const dbSaveIfEpoch = async (v) => {
+  if (!v) return;
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const t = db.transaction('s', 'readwrite');
+    const store = t.objectStore('s');
+    const q = store.get('state');
+    q.onsuccess = () => {
+      const cur = migrate(q.result);
+      if (cur && cur.epoch === v.epoch) store.put(v, 'state');
+    };
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+  });
+};
+export function resetMock() {
+  const doReset = async () => {
+    const db = await idb();
+    const fresh = seed();
+    await new Promise((res, rej) => {
+      const t = db.transaction('s', 'readwrite');
+      t.objectStore('s').put(fresh, 'state');
+      t.oncomplete = res;
+      t.onerror = () => rej(t.error);
+    });
+    S = fresh;
+    sessionStorage.removeItem('mock.uid');
+  };
+  const next = queue.then(() => withMockLock(doReset), () => withMockLock(doReset));
+  queue = next.catch(() => {});
+  return next;
 }
 
 /* ---------------- seed ---------------- */
@@ -64,7 +123,7 @@ function seed() {
   seedDoc('f-439', 'Lab panel.pdf', 'Laboratory result', 'Dr. Jamie Lee', [[1, 'Dr. Jamie Lee', '2026-11-10']]);
   const ev = (eventId, at, type, actorName, itemName, folderCode, folderId) => ({ eventId, occurredAt: at, type, actorName, actorUserId: users.find((u) => u.name === actorName)?.userId, itemName, folderCode, folderId });
   return {
-    v: SCHEMA, krr: 1, users, folders, members, docs, versions, keys: {}, devices: {}, ctxs: {}, challenges: {}, backups: {}, rotations: [],
+    v: SCHEMA, epoch: uid(), krr: 1, users, folders, members, docs, versions, keys: {}, devices: {}, ctxs: {}, challenges: {}, backups: {}, rotations: [],
     events: [
       ev('e1', '2026-11-16T10:42:00Z', 'DOCUMENT_UPLOADED', 'Dr. Riley Morgan', 'Discharge summary.pdf', 'TF-2026-00481', 'f-481'),
       ev('e2', '2026-11-16T10:40:00Z', 'DOCUMENT_DOWNLOADED', 'Dr. Riley Morgan', 'Blood test results.pdf', 'TF-2026-00481', 'f-481'),
@@ -81,16 +140,12 @@ function seed() {
 }
 
 let S; // state
+let dirty = false;
 let queue = Promise.resolve();
-function migrate(s) {
-  if (s?.v === 4) { // v4 → v5: event có actorUserId; bỏ event rotation khỏi audit
-    s.events.forEach((e) => { e.actorUserId ??= s.users.find((u) => u.name === e.actorName)?.userId; });
-    s.v = SCHEMA;
-  }
-  return s?.v === SCHEMA ? s : null;
+async function load() {
+  S = await dbLoadOrSeed();
 }
-async function load() { if (!S) S = migrate(await dbGet()) ?? seed(); }
-const save = () => dbPut(S);
+const save = () => dbSaveIfEpoch(S);
 
 /* ---------------- helpers ---------------- */
 const me = () => S.users.find((u) => u.userId === sessionStorage.getItem('mock.uid'));
@@ -108,8 +163,13 @@ const myKeys = (uidv = need().userId) => (S.keys[uidv] ??= []);
 const activeKey = (uidv, purpose) => myKeys(uidv).find((k) => k.purpose === purpose && k.status === 'ACTIVE');
 const keyById = (keyId) => Object.values(S.keys).flat().find((k) => k.keyId === keyId);
 const jobOf = (id) => S.rotations.find((r) => r.rotationId === id) ?? fail(404, 'Rotation not found.', 'NOT_FOUND');
-const liveJob = (folderId) => S.rotations.find((r) => r.folderId === folderId && BLOCKING.includes(r.status));
-const SESSION_STATE = { WAITING_FOR_KEY: 'WAITING_FOR_KEY', WAITING_FOR_CLIENT: 'WAITING_FOR_CLIENT', IN_PROGRESS: 'ROTATING', WAITING_FOR_OWNER: 'WAITING_FOR_OWNER', FAILED: 'FAILED' };
+const latestJob = (folderId) => S.rotations.find((r) => r.folderId === folderId) ?? null;
+const isCurrentJob = (j) => latestJob(j.folderId)?.rotationId === j.rotationId;
+const liveJob = (folderId) => {
+  const j = latestJob(folderId);
+  return j && BLOCKING.includes(j.status) ? j : null;
+};
+const SESSION_STATE = { PENDING: 'ROTATING', WAITING_FOR_KEY: 'WAITING_FOR_KEY', WAITING_FOR_CLIENT: 'WAITING_FOR_CLIENT', IN_PROGRESS: 'ROTATING', WAITING_FOR_OWNER: 'WAITING_FOR_OWNER', FAILED: 'FAILED' };
 const stateOf = (folderId) => SESSION_STATE[liveJob(folderId)?.status] ?? 'READY';
 const gate = (folderId) => { if (stateOf(folderId) !== 'READY') fail(409, 'Keys for this folder are being updated. Try again when the update finishes.', 'KEY_SESSION_ROTATING'); };
 const recipientsFor = (folderId) => S.members.filter((m) => m.folderId === folderId && m.status === 'ACTIVE').flatMap((m) => {
@@ -118,6 +178,7 @@ const recipientsFor = (folderId) => S.members.filter((m) => m.folderId === folde
 });
 const proofOf = (f) => f.policies.at(-1)?.signedPolicy ?? null;
 const log = (type, extra = {}) => {
+  dirty = true;
   const actor = me();
   const f = extra.folderId ? S.folders.find((x) => x.folderId === extra.folderId) : null;
   S.events.unshift({ eventId: uid(), occurredAt: iso(Date.now()), type, actorUserId: actor?.userId, actorName: actor?.name, folderCode: f?.code, ...extra });
@@ -158,6 +219,13 @@ async function startRotation(folderId, reason, { waitingFor = [], only } = {}) {
     createdAt: iso(Date.now()), completedAt: null, createdByName: need().name, claimedBy: null, committedByName: null, leaseExpiresAt: null,
     target: { keySessionId: `ks-${uid().slice(0, 8)}` }, recipients: [], items,
   };
+  S.rotations.forEach((old) => {
+    if (old.folderId === folderId && BLOCKING.includes(old.status)) {
+      old.status = 'SUPERSEDED';
+      old.claimedBy = null;
+      old.leaseExpiresAt = null;
+    }
+  });
   // Không có gì để mã hoá lại phía client (folder rỗng hoặc chỉ có dữ liệu mẫu chưa mã hoá) → server hoàn tất ngay.
   if (!waitingFor.length && realItems(job).length === 0) finishJob(job, 'System');
   S.rotations.unshift(job);
@@ -176,8 +244,9 @@ const summary = (j) => {
     createdAt: j.createdAt, completedAt: j.completedAt, total: j.items.length,
     done: j.status === 'COMPLETED' ? j.items.length : j.items.filter((i) => ['STAGED', 'COMMITTED'].includes(i.status)).length, failed: j.items.filter((i) => i.status === 'FAILED').length,
     claimedByName: j.claimedBy ? userOf(j.claimedBy)?.name : null, committedByName: j.committedByName,
-    canClaim: !!m && m.role !== 'VIEWER' && ['WAITING_FOR_CLIENT', 'IN_PROGRESS'].includes(j.status) && realItems(j).every((i) => hasEnvelope(j, i, m)),
-    canCommit: !!m && m.role === 'OWNER' && j.status === 'WAITING_FOR_OWNER',
+    canClaim: isCurrentJob(j) && !!m && m.role !== 'VIEWER' && ['PENDING', 'WAITING_FOR_CLIENT', 'IN_PROGRESS'].includes(j.status) && realItems(j).every((i) => hasEnvelope(j, i, m)),
+    canCommit: isCurrentJob(j) && !!m && m.role === 'OWNER' && j.status === 'WAITING_FOR_OWNER',
+    canRetry: isCurrentJob(j) && !!m && m.role === 'OWNER' && j.status === 'FAILED',
     waitingForNames: (j.waitingFor ?? []).map((u) => userOf(u)?.name),
   };
 };
@@ -211,6 +280,7 @@ const docOut = (d) => {
   return { ...d, currentVersionNumber: v?.versionNumber, size: v?.size, updatedAt: v?.createdAt, status: 'AVAILABLE' };
 };
 const myFolders = () => S.folders.filter((f) => mship(f.folderId, need().userId));
+const isHospitalAdmin = (user) => user.isHospitalAdmin || user.accountType === 'ADMIN';
 
 /* auth */
 on('POST', '/auth/login', ({ b }) => {
@@ -224,7 +294,7 @@ on('GET', '/auth/me', () => ({ user: { ...need() } }));
 on('POST', '/auth/logout', () => { sessionStorage.removeItem('mock.uid'); return null; });
 on('GET', '/auth/csrf', () => ({ csrfToken: 'mock' }));
 on('POST', '/auth/reauthenticate', ({ b }) => (b.password ? { ok: true } : fail(401, 'Password is incorrect.', 'INVALID_CREDENTIALS')));
-on('GET', '/users', ({ q }) => S.users.filter((u) => u.status === 'ACTIVE' && !u.isHospitalAdmin && `${u.name} ${u.email}`.toLowerCase().includes((q.query || '').toLowerCase()))
+on('GET', '/users', ({ q }) => S.users.filter((u) => u.status === 'ACTIVE' && !isHospitalAdmin(u) && `${u.name} ${u.email}`.toLowerCase().includes((q.query || '').toLowerCase()))
   .map(({ userId, name, email, staffId }) => ({ userId, name, email, staffId, hasKeys: !!activeKey(userId, 'ENC') && !!activeKey(userId, 'SIGN') })));
 
 on('GET', '/dashboard/summary', () => {
@@ -261,19 +331,24 @@ on('POST', '/folders/:id/policy-contexts', ({ p, b }) => {
   S.ctxs[c.contextId] = { ...c, used: false };
   return c;
 });
-async function applyPolicy(folderId, contextId, signedPolicy, action) {
+async function applyPolicy(folderId, contextId, signedPolicy, action, validateTarget) {
   const c = S.ctxs[contextId];
   if (!c || c.used || c.action !== action || c.folderId !== folderId || Date.parse(c.expiresAt) < Date.now()) fail(400, 'Policy context is invalid or expired.', 'INVALID_POLICY');
   await verifySigned(signedPolicy, need().userId, 'folder-policy/v1');
   if (signedPolicy.record.context.contextId !== contextId) fail(400, 'Policy context mismatch.', 'INVALID_POLICY');
+  validateTarget?.(c);
   const f = folderOf(folderId);
   c.used = true; f.policyVersion += 1; f.policies.push({ version: f.policyVersion, signedPolicy }); f.policyHash = await hashRecord(signedPolicy);
   return c;
 }
 on('POST', '/folders/:id/members', async ({ p, b }) => {
-  must(p.id, 'OWNER'); const c = await applyPolicy(p.id, b.contextId, b.signedPolicy, 'ADD_MEMBER');
-  if (c.targetUserId !== b.userId) fail(400, 'Policy target mismatch.', 'INVALID_POLICY');
-  if (!activeKey(b.userId, 'ENC') || !activeKey(b.userId, 'SIGN')) { c.used = false; fail(409, 'This person has not set up their keys yet. Ask them to sign in and set up keys first.', 'KEY_NOT_READY'); }
+  must(p.id, 'OWNER');
+  const c = await applyPolicy(p.id, b.contextId, b.signedPolicy, 'ADD_MEMBER', (context) => {
+    if (context.targetUserId !== b.userId) fail(400, 'Policy target mismatch.', 'INVALID_POLICY');
+    if (!activeKey(b.userId, 'ENC') || !activeKey(b.userId, 'SIGN')) {
+      fail(409, 'This staff member needs active encryption and signing keys.', 'MEMBER_KEYS_UNAVAILABLE');
+    }
+  });
   const m = { membershipId: uid(), folderId: p.id, userId: b.userId, role: c.role, status: 'ACTIVE' };
   S.members.push(m); touch(p.id);
   log('MEMBER_ADDED', { folderId: p.id, itemName: userOf(b.userId).name, detail: `Role: ${c.role}` });
@@ -414,6 +489,7 @@ on('POST', '/users/me/keys', async ({ b }) => {
 on('POST', '/users/me/keys/:id/activate', async ({ p, b }) => {
   const u = need(); const k = myKeys().find((x) => x.keyId === p.id) ?? fail(404, 'Key not found.', 'NOT_FOUND'); const ch = S.challenges[p.id];
   if (!ch || k.status !== 'PENDING_VERIFICATION') fail(409, 'Key is not waiting for verification.', 'INVALID_STATE');
+  if (!S.backups[p.id]) fail(409, 'Save the encrypted key backup before activating this key.', 'BACKUP_REQUIRED');
   if (k.purpose === 'ENC') { if (b.response !== ch.secret) fail(400, 'Challenge answer is wrong.', 'INVALID_PROOF'); }
   else { try { await verifyRecord({ record: ch.record, signature: b.response }, await importSigningKey('spki', fromBase64url(k.publicKey))); } catch { fail(400, 'Challenge signature is wrong.', 'INVALID_PROOF'); } }
   myKeys().filter((x) => x.purpose === k.purpose && x.status === 'ACTIVE').forEach((x) => { x.status = 'RETIRED'; });
@@ -456,8 +532,9 @@ on('GET', '/key-rotations/:id', ({ p }) => {
 on('POST', '/key-rotations/:id/claim', ({ p }) => {
   const j = jobOf(p.id); const m = mship(j.folderId, need().userId);
   if (!m || m.role === 'VIEWER') fail(403, 'Only Owners and Editors can run a key update.', 'FORBIDDEN');
+  if (!isCurrentJob(j)) fail(409, 'This key update is no longer current.', 'ROTATION_NOT_CURRENT');
   if (j.status === 'IN_PROGRESS' && j.claimedBy !== need().userId && Date.parse(j.leaseExpiresAt) > Date.now()) fail(409, 'Another member is already running this key update.', 'LEASE_HELD');
-  if (!['WAITING_FOR_CLIENT', 'IN_PROGRESS'].includes(j.status)) fail(409, j.status === 'WAITING_FOR_KEY' ? 'Waiting for a member to register new keys.' : 'This key update cannot be claimed now.', 'INVALID_STATE');
+  if (!['PENDING', 'WAITING_FOR_CLIENT', 'IN_PROGRESS'].includes(j.status)) fail(409, j.status === 'WAITING_FOR_KEY' ? 'Waiting for a member to register new keys.' : 'This key update cannot be claimed now.', 'INVALID_STATE');
   if (!realItems(j).every((i) => hasEnvelope(j, i, m))) fail(403, 'You do not hold a valid source key for these documents.', 'NO_VALID_SOURCE');
   const f = folderOf(j.folderId);
   j.generation = String(Number(j.generation) + 1); j.claimedBy = need().userId; j.status = 'IN_PROGRESS'; j.leaseExpiresAt = iso(Date.now() + 300000);
@@ -465,7 +542,10 @@ on('POST', '/key-rotations/:id/claim', ({ p }) => {
   j.items.forEach((i) => { i.status = i.sample ? 'STAGED' : 'PENDING'; i.staged = null; i.error = null; });
   return { generation: j.generation, leaseExpiresAt: j.leaseExpiresAt };
 });
-const lease = (j) => { if (j.claimedBy !== need().userId || j.status !== 'IN_PROGRESS' || Date.parse(j.leaseExpiresAt) < Date.now()) fail(409, 'You no longer hold the lease for this key update.', 'LEASE_LOST'); };
+const lease = (j) => {
+  if (!isCurrentJob(j)) fail(409, 'This key update is no longer current.', 'ROTATION_NOT_CURRENT');
+  if (j.claimedBy !== need().userId || j.status !== 'IN_PROGRESS' || Date.parse(j.leaseExpiresAt) < Date.now()) fail(409, 'You no longer hold the lease for this key update.', 'LEASE_LOST');
+};
 on('POST', '/key-rotations/:id/lease/renew', ({ p }) => { const j = jobOf(p.id); lease(j); j.leaseExpiresAt = iso(Date.now() + 300000); return { leaseExpiresAt: j.leaseExpiresAt }; });
 on('GET', '/key-rotations/:id/items', ({ p }) => {
   const j = jobOf(p.id); lease(j);
@@ -502,6 +582,7 @@ on('GET', '/key-rotations/:id/items/:itemId/result', ({ p }) => {
 });
 on('POST', '/key-rotations/:id/commit', async ({ p, b }) => {
   const j = jobOf(p.id); must(j.folderId, 'OWNER');
+  if (!isCurrentJob(j)) fail(409, 'This key update is no longer current.', 'ROTATION_NOT_CURRENT');
   if (j.status !== 'WAITING_FOR_OWNER') fail(409, 'This key update is not ready to be activated.', 'INVALID_STATE');
   const sc = json(b.signedCommit); await verifySigned(sc, need().userId, 'rotation-commit/v1');
   const r = sc.record;
@@ -520,12 +601,14 @@ on('POST', '/key-rotations/:id/commit', async ({ p, b }) => {
   finishJob(j, need().name);
   return { status: 'COMPLETED' };
 });
-on('POST', '/key-rotations/:id/retry', ({ p, b }) => {
+on('POST', '/rotations/:id/retry', ({ p }) => {
   const j = jobOf(p.id); must(j.folderId, 'OWNER');
-  if (!['FAILED', 'WAITING_FOR_OWNER'].includes(j.status)) fail(409, 'Nothing to retry.', 'INVALID_STATE');
-  const rej = new Set(b?.rejectedItemIds ?? j.items.map((i) => i.itemId));
-  j.items.forEach((i) => { if (rej.has(i.itemId)) { i.status = 'PENDING'; i.staged = null; } });
-  j.status = 'WAITING_FOR_CLIENT'; j.claimedBy = null; return null;
+  if (!isCurrentJob(j)) fail(409, 'This key update is no longer current.', 'ROTATION_NOT_CURRENT');
+  if (j.status !== 'FAILED') fail(409, 'Only failed key updates can be retried.', 'ROTATION_NOT_RETRYABLE');
+  j.items.forEach((i) => { i.status = 'PENDING'; i.staged = null; i.error = null; });
+  j.status = 'PENDING'; j.claimedBy = null; j.leaseExpiresAt = null; j.completedAt = null;
+  log('ROTATION_RETRIED', { folderId: j.folderId, result: 'SUCCESS' });
+  return { rotationId: j.rotationId, folderId: j.folderId, status: j.status };
 });
 
 /* audit */
@@ -540,27 +623,29 @@ on('GET', '/audit-events', ({ q }) => {
 });
 
 /* admin */
-const adminOnly = () => (need().isHospitalAdmin ? true : fail(403, 'Hospital Administrator only.', 'FORBIDDEN'));
+const adminOnly = () => (isHospitalAdmin(need()) ? true : fail(403, 'Hospital Administrator only.', 'FORBIDDEN'));
 const adminLog = (type, u, result) => S.adminEvents.unshift({ eventId: uid(), occurredAt: iso(Date.now()), type, staffId: u.staffId, result });
-on('GET', '/admin/users', () => { adminOnly(); return S.users.filter((u) => !u.isHospitalAdmin); });
+on('GET', '/admin/users', () => { adminOnly(); return S.users.filter((u) => u.userId !== need().userId); });
 on('POST', '/admin/users', ({ b }) => { adminOnly(); const u = { userId: uid(), status: 'ACTIVE', createdAt: iso(Date.now()), ...b }; S.users.push(u); adminLog('ACCOUNT_CREATED', u, 'Created'); return u; });
 on('GET', '/admin/users/:id', ({ p }) => { adminOnly(); return userOf(p.id) ?? fail(404, 'Account not found.', 'NOT_FOUND'); });
 on('PATCH', '/admin/users/:id', ({ p, b }) => { adminOnly(); const u = userOf(p.id); Object.assign(u, b); adminLog('ACCOUNT_UPDATED', u, 'Updated'); return u; });
 on('PATCH', '/admin/users/:id/status', ({ p, b }) => { adminOnly(); const u = userOf(p.id); u.status = b.status; adminLog('ACCOUNT_STATUS_CHANGED', u, b.status === 'ACTIVE' ? 'Reactivated' : 'Deactivated'); return u; });
 
-export function mockHandle(method, path, { query = {}, body, headers } = {}) {
+export function mockHandle(method, path, { query = {}, body, headers, isActive = () => true } = {}) {
   const run = async () => {
     await load(); await sleep(80);
+    if (!isActive()) throw new DOMException('The operation was aborted.', 'AbortError');
     for (const [m, re, h] of routes) {
       if (m !== method) continue;
       const x = re.exec(path);
       if (!x) continue;
-      try { return await h({ p: x.groups ?? {}, q: query, b: body, headers }); }
-      finally { if (method !== 'GET') await save(); }
+      try { dirty = false; return await h({ p: x.groups ?? {}, q: query, b: body, headers }); }
+      finally { if (method !== 'GET' || dirty) { dirty = false; await save(); } }
     }
     throw new ApiError(404, { message: `Mock: ${method} ${path} is not implemented.` });
   };
-  const next = queue.then(run, run);
+  const runLocked = () => withMockLock(run);
+  const next = queue.then(runLocked, runLocked);
   queue = next.catch(() => {});
   return next;
 }

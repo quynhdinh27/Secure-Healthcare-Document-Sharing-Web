@@ -35,7 +35,7 @@ test('folder policy accepts browser signatures bound to the owner and the exact 
   assert.equal(await verifyFolderPolicy(change), true);
   assert.equal(await verifyFolderPolicy({ ...change, context: { ...context, folderId: 'folder-b' } }), false);
   eligible = false;
-  assert.equal(await verifyFolderPolicy(change), false);
+  assert.deepEqual(await verifyFolderPolicy(change), { code: 'MEMBER_KEYS_UNAVAILABLE' });
   eligible = true;
   active = false;
   assert.equal(await verifyFolderPolicy(change), false);

@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:crypto": "node --test test-crypto/crypto.test.js",
     "test:e2e": "node test-e2e/run.mjs",
-    "test": "npm run test:crypto && npm run test:e2e"
+    "test:integration": "node --test test-fe-be/integration.test.mjs",
+    "test": "npm run test:crypto && npm run test:e2e && npm run test:integration"
   },
   "dependencies": {
     "react": "^18.3.1",

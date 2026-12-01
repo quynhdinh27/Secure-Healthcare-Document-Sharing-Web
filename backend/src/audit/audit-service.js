@@ -92,6 +92,60 @@ function createAuditService({ auditRepository }) {
         deviceId: deviceId == null ? null : String(deviceId),
       }, connection);
     },
+
+    async listEvents(filters = {}) {
+      if (typeof auditRepository.query !== 'function') {
+        return [];
+      }
+      const safeLimit = Math.max(1, Math.min(200, Number(filters.limit) || 100));
+      const rows = await auditRepository.query({ ...filters, limit: safeLimit });
+      return rows.slice(0, safeLimit).map((row) => ({
+        eventId: String(row.logId ?? row.eventId ?? ''),
+        logId: String(row.logId ?? row.eventId ?? ''),
+        actorId: row.actorId == null ? null : String(row.actorId),
+        actorName: row.actorName ?? null,
+        type: row.actionType,
+        actionType: row.actionType,
+        targetType: row.targetType,
+        targetId: row.targetId ?? null,
+        folderId: row.folderId ?? null,
+        documentId: row.documentId ?? null,
+        versionId: row.versionId ?? null,
+        result: row.result,
+        details: row.details && typeof row.details === 'object' ? sanitizeAuditValue(row.details) : null,
+        createdAt: row.createdAt,
+      }));
+    },
+
+    async listEventsPage(filters = {}) {
+      if (typeof auditRepository.query !== 'function') {
+        return { events: [], nextCursor: null };
+      }
+      const safeLimit = Math.max(1, Math.min(200, Number(filters.limit) || 100));
+      const rows = await auditRepository.query({ ...filters, limit: safeLimit });
+      const hasMore = rows.length > safeLimit;
+      const slice = rows.slice(0, safeLimit).map((row) => ({
+        eventId: String(row.logId ?? row.eventId ?? ''),
+        logId: String(row.logId ?? row.eventId ?? ''),
+        actorId: row.actorId == null ? null : String(row.actorId),
+        actorName: row.actorName ?? null,
+        type: row.actionType,
+        actionType: row.actionType,
+        targetType: row.targetType,
+        targetId: row.targetId ?? null,
+        folderId: row.folderId ?? null,
+        documentId: row.documentId ?? null,
+        versionId: row.versionId ?? null,
+        result: row.result,
+        details: row.details && typeof row.details === 'object' ? sanitizeAuditValue(row.details) : null,
+        createdAt: row.createdAt,
+      }));
+      const last = hasMore ? slice[slice.length - 1] : null;
+      const nextCursor = last
+        ? Buffer.from(JSON.stringify({ createdAt: last.createdAt, logId: last.logId }), 'utf8').toString('base64url')
+        : null;
+      return { events: slice, nextCursor };
+    },
   };
 }
 
