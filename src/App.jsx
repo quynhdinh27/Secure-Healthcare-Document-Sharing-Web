@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { RequireAuth } from './auth/AuthContext';
+import { RequireAuth, useAuth } from './auth/AuthContext';
 import Layout from './components/Layout';
+import { Loading } from './components/ui';
+import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Folders from './pages/Folders';
@@ -16,12 +18,28 @@ import Accounts from './pages/admin/Accounts';
 import AccountDetails from './pages/admin/AccountDetails';
 import AdminActivity from './pages/admin/AdminActivity';
 
+function FallbackRedirect() {
+  const { user, ready } = useAuth();
+  if (!ready) {
+    return (
+      <div className="center">
+        <Loading label="Verifying secure session…" />
+      </div>
+    );
+  }
+  if (user) {
+    return <Navigate to={user.isAdmin ? '/admin/accounts' : '/dashboard'} replace />;
+  }
+  return <Navigate to="/" replace />;
+}
+
 export default function App() {
   return (
     <Routes>
+      <Route path="/" element={<Landing />} />
+      <Route path="/welcome" element={<Navigate to="/" replace />} />
       <Route path="/login" element={<Login />} />
       <Route element={<RequireAuth><Layout /></RequireAuth>}>
-        <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="folders" element={<Folders />} />
         <Route path="folders/:folderId" element={<FolderDetail />} />
@@ -37,7 +55,7 @@ export default function App() {
         <Route path="admin/accounts/:userId" element={<RequireAuth admin><AccountDetails /></RequireAuth>} />
         <Route path="admin/activity" element={<RequireAuth admin><AdminActivity /></RequireAuth>} />
       </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<FallbackRedirect />} />
     </Routes>
   );
 }

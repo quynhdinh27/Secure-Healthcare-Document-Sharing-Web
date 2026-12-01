@@ -1,4 +1,23 @@
+function parseJson(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function toMysqlTimestamp(iso) {
+  return new Date(iso).toISOString().slice(0, -1).replace('T', ' ');
+}
+
 function createMysqlAuditRepository(pool) {
+  function runQuery(sql, params) {
+    const fn = pool.query ?? pool.execute;
+    return fn.call(pool, sql, params);
+  }
+
   return {
     async record(entry, connection = null) {
       const executor = connection ?? pool;
@@ -35,6 +54,79 @@ function createMysqlAuditRepository(pool) {
         targetId,
         result: entry.result,
       };
+    },
+
+    async query({
+      actorId = null, folderId = null, ownerUserId = null, actionPrefixes = null, limit = 100, before = null,
+    } = {}) {
+      const joins = ['LEFT JOIN `User` AS u ON u.user_id = a.actor_id'];
+      const conditions = [];
+      const params = [];
+
+      // Atomic Owner membership enforcement in the same query when reading folder audit logs.
+      if (folderId != null && ownerUserId != null) {
+        joins.push(`
+          INNER JOIN Folder_Membership AS fm
+            ON fm.folder_id = a.folder_id AND fm.user_id = ? AND fm.role = 'OWNER' AND fm.status = 'ACTIVE'
+        `);
+        params.push(ownerUserId);
+      }
+      if (actorId != null) {
+        conditions.push('a.actor_id = ?');
+        params.push(actorId);
+      }
+      if (folderId != null) {
+        conditions.push('a.folder_id = ?');
+        params.push(folderId);
+      }
+      if (Array.isArray(actionPrefixes) && actionPrefixes.length > 0) {
+        conditions.push(`(${actionPrefixes.map(() => 'a.action_type LIKE ?').join(' OR ')})`);
+        for (const prefix of actionPrefixes) {
+          params.push(`${prefix}%`);
+        }
+      }
+      if (before?.createdAt && before?.logId) {
+        const ts = toMysqlTimestamp(before.createdAt);
+        conditions.push('(a.created_at < ? OR (a.created_at = ? AND a.log_id < ?))');
+        params.push(ts, ts, before.logId);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+      const [rows] = await runQuery(
+        `SELECT
+           CAST(a.log_id AS CHAR) AS logId,
+           CAST(a.actor_id AS CHAR) AS actorId,
+           u.full_name AS actorName,
+           a.action_type AS actionType,
+           a.target_type AS targetType,
+           a.target_id AS targetId,
+           a.folder_id AS folderId,
+           a.document_id AS documentId,
+           a.version_id AS versionId,
+           a.result,
+           a.details,
+           DATE_FORMAT(a.created_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS createdAt
+         FROM Audit_Log AS a
+         ${joins.join('\n         ')}
+         ${whereClause}
+         ORDER BY a.created_at DESC, a.log_id DESC
+         LIMIT ?`,
+        [...params, safeLimit + 1],
+      );
+      return rows.map((row) => ({
+        logId: String(row.logId),
+        actorId: row.actorId == null ? null : String(row.actorId),
+        actorName: row.actorName ?? null,
+        actionType: row.actionType,
+        targetType: row.targetType,
+        targetId: row.targetId ?? null,
+        folderId: row.folderId ?? null,
+        documentId: row.documentId ?? null,
+        versionId: row.versionId ?? null,
+        result: row.result,
+        details: parseJson(row.details),
+        createdAt: row.createdAt,
+      }));
     },
   };
 }

@@ -1,49 +1,50 @@
 # Backend
 
-Express 5 + MySQL 8. Run every command below from `backend/`.
+Express 5 + MySQL 8 (`migrations 000–022`). Chạy mọi lệnh dưới đây từ thư mục `backend/`.
 
 ## Chạy local lần đầu
 
 1. `npm install`
-2. `cp .env.example .env`, rồi đổi `DB_PASSWORD` và `DB_ROOT_PASSWORD` (chỉ dùng trên máy mình).
+2. `cp .env.example .env`, rồi đổi `DB_PASSWORD` và `DB_ROOT_PASSWORD` (chỉ dùng trên máy mình, tuyệt đối không commit `.env`).
 3. `docker compose up -d --wait`: chạy MySQL 8 (chỉ mở ở `127.0.0.1:3306`).
-4. `npm run migrate`: tạo bảng.
-5. `npm run seed`: tạo 1 admin và 15 staff có sẵn key, cùng 3 folder mẫu. Private key của staff nằm ở `data/dev-keys/`.
-6. `npm start`: backend chạy ở `http://localhost:3000`.
+4. `npm run migrate`: chạy toàn bộ các migration `000`–`022`.
+5. Nạp dữ liệu mẫu (chọn 1 trong 2 cách):
+   - `npm run seed:users`: tạo 5 khoa phòng (`CARDIOLOGY`, `ONCOLOGY`, `RADIOLOGY`, `PEDIATRICS`, `GENERAL_MEDICINE`) và 16 tài khoản (2 Admin + 14 Staff) **chưa gắn sẵn khóa**, phù hợp nhất để đăng nhập từ trình duyệt và trải nghiệm trọn vẹn luồng thiết lập/sao lưu khóa E2EE.
+   - `npm run seed`: tạo 1 Admin, 15 Staff có sẵn cặp khóa dev (lưu ở `data/dev-keys/`) cùng 3 folder mẫu.
+6. `npm start`: backend chạy ở `http://localhost:3000` (hoặc cổng khai báo trong `PORT`, ví dụ `PORT=3100`).
 
-## Gọi API khi dev
+## Chế độ xác thực (`AUTH_MODE`)
 
-`AUTH_MODE=dev`: backend coi header `X-Dev-User-Id` là người đang đăng nhập.
+- **`AUTH_MODE=session` (mặc định, dùng khi nối với Frontend thật):** Xác thực bằng cookie phiên `HttpOnly`, kiểm tra `X-CSRF-Token` trên các phương thức ghi (`POST`/`PUT`/`PATCH`/`DELETE`), và hỗ trợ xác thực lại mật khẩu ngắn hạn (`/api/v1/auth/reauthenticate`) cho thao tác nhạy cảm.
+- **`AUTH_MODE=dev` (chỉ phục vụ script CLI / `smoke:documents`):** Tin cậy header `X-Dev-User-Id` trên `127.0.0.1`. Tự động bị từ chối nếu `NODE_ENV=production`.
 
-    curl -H 'X-Dev-User-Id: 2' http://localhost:3000/api/v1/folders
-
-Chế độ này bị chặn khi `NODE_ENV=production`, và server dev chỉ lắng nghe trên `127.0.0.1`. Khi module Auth xong, middleware session thay cho header này (xem `src/main.js`).
-
-Ciphertext lưu trong `data/objects/` (`STORAGE_DRIVER=local`). Bản S3 sẽ làm sau.
+Ciphertext được lưu trong `data/objects/` (`STORAGE_DRIVER=local`), đi kèm cơ chế đặt chỗ trước khi ghi và hàng đợi dọn dẹp nền (`Pending_Object_Deletion` + `Folder_Deletion_Retry`).
 
 ## Lệnh
 
 | Lệnh | Việc |
 |---|---|
-| `npm test` | Unit/router test, không cần MySQL |
-| `npm run migrate` | Chạy các migration chưa chạy (ghi vào `schema_migrations`) |
-| `npm run seed` | Tạo dữ liệu dev (chỉ chạy một lần trên DB trống) |
-| `npm run smoke:documents` | Kiểm tra upload, giải mã và xoay khóa sau khi thêm hoặc thu hồi thành viên trên MySQL |
-| `npm run dev:complete-rotations -- <folderId>` | **Chỉ dev.** Hoàn tất rotation job cũ của folder trống. Folder có tài liệu phải chờ luồng xoay khóa |
+| `npm test` | Chạy trọn bộ **76 bài test** unit, router, repository, RBAC, rotation và cleanup (không cần MySQL đang mở) |
+| `npm run migrate` | Chạy các migration chưa chạy (`000`–`022`, ghi vào `schema_migrations`) |
+| `npm run seed:users` | Tạo/cập nhật idempotent 5 khoa phòng và 16 tài khoản bệnh viện mẫu |
+| `npm run seed` | Tạo dữ liệu dev kèm khóa mẫu (chỉ chạy một lần trên DB trống) |
+| `npm run smoke:documents` | Kiểm tra upload, giải mã và xoay khóa sau khi thêm hoặc thu hồi thành viên trên MySQL (`AUTH_MODE=dev`) |
+| `npm run dev:complete-rotations -- <folderId>` | **Chỉ dev.** Hoàn tất rotation job cũ của folder trống |
 
-## Xoay khóa tài liệu
+## Xoay khóa tài liệu & Khôi phục
 
-Sau khi chạy migration 020, Owner hoặc Editor có envelope nguồn cho mọi phiên bản có thể nhận job trong **Key rotation log**. Trình duyệt giải mã nguồn, tạo DEK mới cho từng phiên bản và gửi bản mã kèm envelope cho thành viên hiện tại. Owner mở nguồn và kết quả để đối chiếu, rồi ký kích hoạt trong lúc lease còn hiệu lực. Nếu lease hết hạn, người xử lý nhận lại job và chuẩn bị kết quả cho generation mới.
-
-Các API xử lý dùng `generation` trên query string. Endpoint `/items` trả recipient JWK và danh sách phiên bản với con trỏ `nextCursor`. Endpoint `/source` và `/result` trả metadata và envelope của người gọi. Để đọc ciphertext, gửi thêm `content=1` và `revisionId` lấy từ metadata. Kết quả stage dùng multipart với hai trường `metadata` và `ciphertext`. Commit nhận chữ ký của Owner trên danh sách kết quả sắp theo `itemId`. Xem luồng ký và định dạng manifest trong `scripts/lib/dev-rotation-client.cjs`.
+- Sau khi chạy hết migrations, Owner hoặc Editor có envelope nguồn cho mọi phiên bản có thể nhận job (`claim`), giải mã nguồn, tạo `DEK` mới cho từng phiên bản và stage bản mã kèm envelope cho danh sách thành viên hiện tại.
+- Khi toàn bộ phiên bản của generation hiện tại đã `STAGED`, trạng thái chuyển sang chờ Owner duyệt (`WAITING_FOR_OWNER`), kể cả sau khi lease 5 phút của người chuẩn bị hết hạn. Owner có thể gia hạn review lease (`POST /api/v1/key-rotations/:id/review/renew`), đối chiếu bản mã nguồn – đích rồi ký kích hoạt (`commit`).
+- Nếu một job ở trạng thái `FAILED`, Owner của folder có thể đưa job về lại `PENDING` qua `POST /api/v1/rotations/:rotationId/retry` (có kiểm tra CSRF và quyền Owner).
 
 ## Làm lại DB từ đầu
 
-    docker compose down -v && docker compose up -d --wait && npm run migrate && npm run seed
+    docker compose down -v && docker compose up -d --wait && npm run migrate && npm run seed:users
 
 MySQL không rollback được DDL: nếu một migration lỗi giữa chừng, sửa file rồi làm lại DB như trên.
 
 ## Tài liệu
 
+- Hướng dẫn chạy full-stack cả dự án: `../README.md`
 - Thiết kế Document Management: `../docs/superpowers/specs/2026-11-23-document-management-design.md`
-- Các điểm khác ERD và cần nhóm chốt: `../takenote.md`
+- Các điểm khác ERD, quyết định thiết kế và nhật ký bàn giao PR: `../takenote.md`

@@ -18,9 +18,17 @@ function hasFolderPermission(membership, action) {
 
 function createFolderRouter({
   authenticate, folderRepository, verifyInitialFolderPolicy, verifyFolderPolicy, queueFolderRotation,
-  verifyFolderDeletionReauth,
+  verifyFolderDeletionReauth, auditService = null, onFolderDeletionQueued = null, listOwnerSigningKeys = null,
+  maxUploadBytes = 25 * 1024 * 1024,
 } = {}) {
   const router = express.Router();
+
+  async function recordAudit(entry) {
+    if (!auditService || typeof auditService.record !== 'function') return;
+    await auditService.record(entry).catch((error) => {
+      console.error(`Audit write failed (${entry.actionType}): ${error?.message ?? error}`);
+    });
+  }
 
   if (authenticate) router.use(authenticate);
   router.use((request, response, next) => {
@@ -58,6 +66,16 @@ function createFolderRouter({
     });
     if (result.code === 'INVALID_SIGNATURE') return response.status(422).json(result);
     if (result.code === 'FOLDER_ALREADY_EXISTS') return response.status(409).json(result);
+    await recordAudit({
+      actorId: String(request.user.id),
+      actionType: 'FOLDER_CREATED',
+      targetType: 'FOLDER',
+      targetId: folderId,
+      folderId,
+      result: 'SUCCESS',
+      details: { policyVersion: 1 },
+      ipAddress: request.ip ?? null,
+    });
     response.status(201).location('/api/v1/folders/' + folderId).json(result.folder);
   });
 
@@ -67,6 +85,7 @@ function createFolderRouter({
     if (!hasFolderPermission(entry?.membership, 'read')) {
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
+    response.set('X-Max-Upload-Bytes', String(maxUploadBytes));
     response.json({ ...entry.folder, role: entry.membership.role });
   });
 
@@ -92,6 +111,21 @@ function createFolderRouter({
     const policy = await folderRepository.findPolicyForUser(request.user.id, folderId, version);
     if (policy.code === 'FORBIDDEN') return response.status(403).json(policy);
     if (policy.code === 'POLICY_NOT_FOUND') return response.status(404).json(policy);
+    if (request.query.includeKeys === '1' && typeof listOwnerSigningKeys === 'function') {
+      const sp = policy.signedPolicy ?? {};
+      const ownerId = sp?.payload?.ownerId ?? sp?.context?.ownerId ?? null;
+      const keys = ownerId ? await listOwnerSigningKeys(String(ownerId)) : [];
+      return response.json({
+        ...policy,
+        ownerSigningKeys: keys.map((k) => ({
+          keyId: k.keyId,
+          userId: k.userId,
+          status: k.status,
+          fingerprint: k.fingerprint,
+          publicKeyJwk: k.publicKeyJwk,
+        })),
+      });
+    }
     response.json(policy);
   });
 
@@ -153,6 +187,16 @@ function createFolderRouter({
     if (!updated) {
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
+    await recordAudit({
+      actorId: String(userId),
+      actionType: 'FOLDER_UPDATED',
+      targetType: 'FOLDER',
+      targetId: folderId,
+      folderId,
+      result: 'SUCCESS',
+      details: { updatedFields: fields },
+      ipAddress: request.ip ?? null,
+    });
     response.json({ ...updated.folder, role: updated.membership.role });
   });
 
@@ -166,7 +210,28 @@ function createFolderRouter({
     }
     const result = await folderRepository.deleteForOwner(request.user.id, request.params.folderId);
     if (result.code === 'FORBIDDEN') return response.status(403).json(result);
+    await recordAudit({
+      actorId: String(request.user.id),
+      actionType: 'FOLDER_DELETION_REQUESTED',
+      targetType: 'FOLDER',
+      targetId: request.params.folderId,
+      folderId: request.params.folderId,
+      result: 'SUCCESS',
+      details: { operationId: result.operationId, status: result.status },
+      ipAddress: request.ip ?? null,
+    });
     const pending = result.status === 'PENDING' || result.status === 'IN_PROGRESS';
+    const shouldDispatch = pending || result.status === 'FAILED';
+    if (shouldDispatch && typeof onFolderDeletionQueued === 'function') {
+      setImmediate(() => {
+        Promise.resolve(onFolderDeletionQueued({
+          operationId: result.operationId,
+          folderId: request.params.folderId,
+        })).catch((error) => {
+          console.error(`Folder cleanup worker failed (${result.operationId}): ${error?.message ?? error}`);
+        });
+      });
+    }
     response.status(pending ? 202 : 200).location('/api/v1/operations/' + result.operationId).json(result);
   });
 
@@ -191,6 +256,21 @@ function createFolderRouter({
       if (result.code === 'FORBIDDEN') return response.status(403).json(result);
       if (result.code === 'INVALID_SIGNATURE') return response.status(422).json(result);
       if (result.code) return response.status(409).json(result);
+      const actionMap = {
+        ADD_MEMBER: 'MEMBER_ADDED',
+        CHANGE_ROLE: 'MEMBER_ROLE_CHANGED',
+        REVOKE_MEMBER: 'MEMBER_REVOKED',
+      };
+      await recordAudit({
+        actorId: String(request.user.id),
+        actionType: actionMap[action] ?? action,
+        targetType: 'FOLDER_MEMBERSHIP',
+        targetId: String(result.membershipId ?? request.params.membershipId ?? request.params.folderId),
+        folderId: request.params.folderId,
+        result: 'SUCCESS',
+        details: { policyVersion: result.policyVersion ?? null, rotationId: result.rotationId ?? null },
+        ipAddress: request.ip ?? null,
+      });
       response.status(202).json(result);
     };
   }

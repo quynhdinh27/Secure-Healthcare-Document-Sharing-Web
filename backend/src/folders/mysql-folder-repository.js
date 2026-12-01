@@ -1,5 +1,6 @@
 const { randomBytes, randomUUID } = require('node:crypto');
 const { cancelMysqlFolderRotations } = require('./mysql-folder-rotation-queue');
+const { isFullyStaged, readStagedCounts, rotationAwaitingOwnerSql, stagedKeysAreCurrent } = require('../rotations/rotation-progress');
 
 const memberFoldersQuery = `
   SELECT f.folder_id AS folderId, f.folder_name AS name, f.episode_ref AS treatmentReference,
@@ -20,15 +21,21 @@ const rotationJobMembership = `
   INNER JOIN Folder_Membership AS m ON m.folder_id = j.folder_id
 `;
 
+const rotationCanRetrySql = `CASE WHEN j.status = 'FAILED' AND m.role = 'OWNER' THEN
+  j.policy_version = (SELECT MAX(p.policy_version) FROM Folder_Policy AS p WHERE p.folder_id = j.folder_id)
+  AND NOT EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS op WHERE op.folder_id = j.folder_id)
+ELSE 0 END`;
+
 function toEntry({ role, status, ...folder }) {
   return { folder, membership: { role, status } };
 }
 
-function folderCryptoState(rotationStatus, leaseExpired) {
+function folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) {
   switch (rotationStatus) {
     case 'PENDING':
       return 'ROTATING';
     case 'IN_PROGRESS':
+      if (Number(awaitingOwner) === 1) return 'WAITING_FOR_OWNER';
       return Number(leaseExpired) === 1 ? 'WAITING_FOR_CLIENT' : 'ROTATING';
     case 'WAITING_FOR_CLIENT':
     case 'WAITING_FOR_KEY':
@@ -86,9 +93,10 @@ async function commitMemberChange(connection, input) {
   if (Number(policy.version) !== context.expectedPolicyVersion) return { code: 'POLICY_CONTEXT_STALE' };
 
   // Verify the signature over the stored context using the active, account-bound key.
-  // For ADD_MEMBER the verifier also checks target account and encryption-key eligibility.
-  if (await verifyFolderPolicy({ connection, ownerId, context, ownerSignature }) !== true) {
-    return { code: 'INVALID_SIGNATURE' };
+  // For ADD_MEMBER the verifier also checks the target account and both active keys.
+  const verified = await verifyFolderPolicy({ connection, ownerId, context, ownerSignature });
+  if (verified !== true) {
+    return { code: verified?.code === 'MEMBER_KEYS_UNAVAILABLE' ? verified.code : 'INVALID_SIGNATURE' };
   }
 
   const updated = await writeMemberChange(connection, { folderId, ownerId, action, target: context.target });
@@ -148,14 +156,21 @@ async function claimRotation(connection, userId, rotationId, canReadRotationSour
 
   const leaseActive = job.status === 'IN_PROGRESS' && Number(job.leaseActive) === 1;
   if (leaseActive && job.executorId !== String(userId)) return { code: 'ROTATION_ALREADY_CLAIMED' };
+  const preparation = { rotationId, ...job };
+  const fullyStaged = job.status === 'IN_PROGRESS' && isFullyStaged(await readStagedCounts(connection, preparation));
+  if (fullyStaged && await stagedKeysAreCurrent(connection, preparation)) {
+    return { code: 'ROTATION_AWAITING_OWNER' };
+  }
 
   // The source checker performs server-side checks using current reads on this connection.
   if (await canReadRotationSources({ connection, userId, rotationId, folderId: job.folderId, policyVersion: job.policyVersion }) !== true) {
     return { code: 'ROTATION_SOURCE_UNAVAILABLE' };
   }
 
-  if (leaseActive) {
-    return { rotationId, generation: job.generation, leaseExpiresAt: job.leaseExpiresAt, status: 'IN_PROGRESS' };
+  if (leaseActive && !fullyStaged) {
+    const out = { rotationId, generation: job.generation, leaseExpiresAt: job.leaseExpiresAt, status: 'IN_PROGRESS' };
+    Object.defineProperty(out, '_audit', { value: { folderId: job.folderId }, enumerable: false });
+    return out;
   }
 
   await connection.execute(`
@@ -164,7 +179,9 @@ async function claimRotation(connection, userId, rotationId, canReadRotationSour
         lease_expires_at = UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE
     WHERE rotation_id = ?
   `, [userId, rotationId]);
-  return readRotationLease(connection, rotationId);
+  const out = await readRotationLease(connection, rotationId);
+  Object.defineProperty(out, '_audit', { value: { folderId: job.folderId }, enumerable: false });
+  return out;
 }
 
 async function renewRotationLease(connection, userId, rotationId, generation, canReadRotationSources) {
@@ -429,7 +446,8 @@ function createMysqlFolderRepository(pool) {
     async findForUser(userId, folderId) {
       const [[row]] = await pool.execute(`
         SELECT detail.*, j.status AS rotationStatus,
-               COALESCE(j.lease_expires_at <= UTC_TIMESTAMP(3), 1) AS leaseExpired
+               COALESCE(j.lease_expires_at <= UTC_TIMESTAMP(3), 1) AS leaseExpired,
+               ${rotationAwaitingOwnerSql} AS awaitingOwner
         FROM (
           SELECT folder.*,
                  (SELECT MAX(p.policy_version) FROM Folder_Policy AS p
@@ -440,8 +458,8 @@ function createMysqlFolderRepository(pool) {
           ON j.folder_id = detail.folderId AND j.policy_version = detail.policyVersion
       `, [userId, folderId]);
       if (!row) return null;
-      const { rotationStatus, leaseExpired, ...detail } = row;
-      return toEntry({ ...detail, cryptoState: folderCryptoState(rotationStatus, leaseExpired) });
+      const { rotationStatus, leaseExpired, awaitingOwner, ...detail } = row;
+      return toEntry({ ...detail, cryptoState: folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) });
     },
 
     async findPolicyForUser(userId, folderId, policyVersion) {
@@ -463,7 +481,8 @@ function createMysqlFolderRepository(pool) {
 
     async findRotationForUser(userId, rotationId, { includeProgress = false } = {}) {
       const [[job]] = await pool.execute(`
-        SELECT ${rotationJobColumns}, j.generation, m.role,
+        SELECT ${rotationJobColumns}, j.generation,
+               ${rotationCanRetrySql} AS canRetry,
                j.executor_id = m.user_id AS isExecutor,
                j.lease_expires_at > UTC_TIMESTAMP(3) AS leaseActive
         ${rotationJobMembership}
@@ -471,17 +490,20 @@ function createMysqlFolderRepository(pool) {
           AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
       `, [rotationId, userId]);
       if (!job) return null;
-      const { role, isExecutor, leaseActive, generation, ...details } = job;
+      const { isExecutor, leaseActive, generation, canRetry, ...details } = job;
+      if (details.status === 'FAILED') details.canRetry = Number(canRetry) === 1;
       if (!includeProgress) return details;
       const canClaim = ['PENDING', 'WAITING_FOR_CLIENT'].includes(details.status)
         || (details.status === 'IN_PROGRESS' && (!Number(leaseActive) || Number(isExecutor) === 1));
-      return { ...details, generation, canClaim, leaseActive: Number(leaseActive) === 1, canReview: role === 'OWNER' || Number(isExecutor) === 1 };
+      return { ...details, generation, canClaim };
     },
 
     async listRotationsForUser(userId, page) {
       const pageSize = 50;
       const [jobs] = await pool.query(`
         SELECT ${rotationJobColumns},
+               ${rotationAwaitingOwnerSql} AS awaitingOwner,
+               ${rotationCanRetrySql} AS canRetry,
                CASE WHEN j.status IN ('PENDING', 'WAITING_FOR_CLIENT')
                       OR (j.status = 'IN_PROGRESS' AND
                           (j.executor_id = m.user_id OR j.lease_expires_at IS NULL
@@ -493,9 +515,11 @@ function createMysqlFolderRepository(pool) {
         LIMIT ? OFFSET ?
       `, [userId, pageSize + 1, (page - 1) * pageSize]);
       return {
-        rotations: jobs.slice(0, pageSize).map(({ canAttemptClaim, ...job }) => ({
+        rotations: jobs.slice(0, pageSize).map(({ canAttemptClaim, awaitingOwner, canRetry, ...job }) => ({
           ...job,
-          canClaim: Number(canAttemptClaim) === 1 ? null : false,
+          status: Number(awaitingOwner) === 1 ? 'WAITING_FOR_OWNER' : job.status,
+          canClaim: Number(awaitingOwner) !== 1 && Number(canAttemptClaim) === 1 ? null : false,
+          ...(job.status === 'FAILED' && { canRetry: Number(canRetry) === 1 }),
         })),
         nextPage: jobs.length > pageSize ? page + 1 : null,
       };
@@ -513,8 +537,14 @@ function createMysqlFolderRepository(pool) {
 
     async listMembersForUser(userId, folderId) {
       const [members] = await pool.execute(`
-        SELECT member.membership_id AS membershipId, member.user_id AS userId, member.role
+        SELECT CAST(member.membership_id AS CHAR) AS membershipId,
+               CAST(member.user_id AS CHAR) AS userId,
+               member.role,
+               member.status,
+               u.full_name AS fullName,
+               u.email
         FROM Folder_Membership AS member
+        LEFT JOIN \`User\` AS u ON u.user_id = member.user_id
         WHERE member.folder_id = ? AND member.status = 'ACTIVE'
           AND EXISTS (
             SELECT 1 FROM Folder_Membership AS requester

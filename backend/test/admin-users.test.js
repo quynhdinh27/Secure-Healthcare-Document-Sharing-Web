@@ -73,7 +73,7 @@ test('searchStaff and Admin user management lifecycle, concurrency guards, and a
   const searchBody = await searchRes.json();
   assert.equal(searchBody.users.length, 1);
   assert.deepEqual(Object.keys(searchBody.users[0]).sort(), [
-    'accountStatus', 'accountType', 'departmentId', 'departmentName', 'email', 'fullName', 'userId',
+    'accountStatus', 'accountType', 'departmentId', 'departmentName', 'email', 'fullName', 'hasKeys', 'userId',
   ]);
   assert.equal(searchBody.users[0].email, 'cardio@hospital.local');
 

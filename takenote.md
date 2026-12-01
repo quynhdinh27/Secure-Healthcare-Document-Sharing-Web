@@ -124,3 +124,34 @@ Không sửa: `src/folders/*`, migration `001`–`008`, test của folders, `scr
 | 5.6 | Ghi `Audit_Log` cho upload, version mới, download, xóa (FR-AUDIT-01). Documents chưa ghi | Người làm Audit / Operations |
 | 5.7 | Chặn download khi folder đang rotation (mục 2.8), và cách xử lý trước khi rotation commit hoàn thành | Rotation, cả nhóm |
 | 5.8 | Tài liệu `KMDM_ARCHITECTURE.md` mà API list tham chiếu nhưng không có trong thư mục tài liệu | Người viết API list |
+
+---
+
+## 6. Nhật ký hoàn thiện Full-Stack, Đóng các điểm mở & Tái thiết kế UI/UX (Cập nhật bàn giao PR)
+
+Phần này ghi nhận các hạng mục đã được triển khai để nối khép kín Frontend ↔ Express 5 ↔ MySQL 8 và giải quyết các rủi ro nêu ở Mục 4 & Mục 5 ở trên:
+
+### 6.1 Khép kín Backend, Database (`021`–`022`) và Hợp đồng E2EE FE ↔ BE
+
+| Hạng mục | Giải pháp đã triển khai | File chính |
+|---|---|---|
+| **Hợp đồng chữ ký & container E2EE byte-for-byte (đóng 5.1)** | Chuẩn hóa adapter `backend-crypto.js` ở FE khớp 100% với bộ kiểm định của BE (`canonicalize` RFC 8785, chữ ký `ECDSA P-256`, bọc `RSA-OAEP-3072` 384 byte, `AuthorRecord` mã hóa tên tệp gốc + MIME + `plaintextSha256`, upload multipart `metadata` + `ciphertext`). | `src/services/backend-crypto.js`, `test-fe-be/integration.test.mjs` |
+| **Auth phiên thực, CSRF, Reauth & Chống rò rỉ khi đổi phiên (đóng 5.2)** | Vận hành đầy đủ `AUTH_MODE=session` với cookie `HttpOnly`, xoay/tái sử dụng CSRF an toàn trước đăng nhập, xác thực lại mật khẩu ngắn hạn (`/auth/reauthenticate`), thu hồi phiên khi Admin đổi vai trò/vô hiệu hóa tài khoản, và cơ chế `authEpoch` ở FE tự hủy mọi request đang bay khi đăng xuất/đổi người dùng. | `src/api/client.js`, `src/auth/AuthContext.jsx`, `backend/src/server.js` |
+| **Giới hạn băng thông upload đồng thời (đóng 5.4)** | Bổ sung bộ đếm ngân sách upload (`createUploadBudget`) giải phóng slot an toàn ngay cả khi kết nối bị ngắt sớm, khớp trần `MAX_UPLOAD_MB=25` (FE chừa headroom bản rõ `24 MiB`). | `backend/src/upload-budget.js`, `src/utils/constants.js` |
+| **Dọn dẹp ciphertext mồ côi & Retry xóa Folder nền (đóng Mục 4 & 5.5)** | Thêm migration `021_create_pending_object_deletion.sql` (đăng ký trước object key trước khi ghi đĩa để thu hồi cả khi sập trước lúc DB commit, xóa theo thứ tự khóa ngoại `base_version_id` từ mới về cũ) và `022_add_folder_deletion_retry.sql` kèm worker nền `folder-cleanup-worker.js` dùng khóa `GET_LOCK` + backoff từng mục (không bị head-of-line blocking). | `backend/migrations/021_*.sql`, `backend/migrations/022_*.sql`, `backend/src/folders/folder-cleanup-worker.js` |
+| **Nhật ký kiểm toán 3 phạm vi (đóng 5.6)** | Triển khai `audit-router.js` (`GET /api/v1/audit-events`) thực thi RBAC cho 3 phạm vi: cá nhân (`self`), chủ sở hữu hồ sơ (`folderId`), và quản trị viên bệnh viện (`scope=admin`), đồng thời ghi đầy đủ sự kiện tài liệu, hồ sơ, thành viên, khóa và tài khoản. | `backend/src/audit/audit-router.js`, `backend/src/audit/mysql-audit-repository.js` |
+| **Bàn giao Rotation Editor → Owner & Retry `FAILED` (đóng 5.7)** | Giữ trạng thái `WAITING_FOR_OWNER` khi toàn bộ phiên bản của generation hiện tại đã `STAGED` ngay cả sau khi lease 5 phút của người chuẩn bị hết hạn; bổ sung `POST /api/v1/key-rotations/:id/review/renew` để Owner gia hạn duyệt cùng generation mà không phải mã hóa lại từ đầu, và `POST /api/v1/rotations/:rotationId/retry` để Owner khôi phục job `FAILED`. | `backend/src/rotations/rotation-router.js`, `backend/src/rotations/mysql-rotation-repository.js`, `backend/src/rotations/rotation-progress.js` |
+
+### 6.2 Thiết kế lại toàn diện Giao diện & Trải nghiệm Lâm sàng (Clinical UI/UX Redesign)
+
+- **Hệ thống thị giác chuẩn bệnh viện:** Chuyển sang bảng màu trung tính sáng kiến trúc (`#FFFFFF` / `#F6F7F8`, chữ `#171E24` / `#4D5B64`, viền phân tách `#DCE1E5`) kết hợp một màu nhấn xanh ngọc y tế (`#006B5C`, độ tương phản `6.45:1` vượt chuẩn WCAG AA), bộ chữ `Funnel Display` + `Funnel Sans` + `DM Mono`, biểu tượng chữ **M** nét cắt phẳng đồng bộ trên `MedShareLogo.jsx`, `favicon.svg`, `favicon-16/32.png`, `apple-touch-icon.png`, `og-medshare.png` và ảnh nhiếp ảnh lâm sàng thực tế (`public/images/`).
+- **Khép kín luồng thao tác dễ dùng & Hỗ trợ tiếp cận (WCAG / ARIA):**
+  - Luồng dẫn dắt xuyên suốt từ `Sign in` → `Dashboard` → `Security & keys` (kiểm tra thống nhất 1 cụm mật khẩu khôi phục qua cả trường hợp gián đoạn hoặc mở nhiều tab bằng `navigator.locks`) → `Treatment folders` → `Upload document` → `Verify & download` / `Preview on this device`.
+  - Phân loại lỗi trung thực trong `FileVerification.jsx` (tách riêng lỗi mạng, `403`, thiếu khóa trên thiết bị và lỗi sai lệch chữ ký/hash; yêu cầu xác nhận rõ *"Save anyway"* trước khi lưu tệp `partial`/`legacy`).
+  - Hoàn thiện điều hướng bàn phím, bẫy focus modal lồng nhau, hủy hộp thoại xác thực lại khi đổi route (`ReauthProvider`), và giữ focus ổn định trên nút phân trang / `Load older events`.
+
+### 6.3 Các điểm hiện vẫn để ngoài phạm vi Backend thật (Mock-only / Giai đoạn sau)
+
+1. **Danh bạ thiết bị (`GET/POST/DELETE /users/me/devices`):** Mới có ở `src/api/mock.js`; khi chạy với backend thật, trang `SecurityKeys.jsx` tự nhận biết `404` và hiển thị thông báo máy chủ chưa bật danh bạ thiết bị.
+2. **Tự báo lộ khóa (`POST /users/me/keys/:id/compromise`):** Đã kiểm thử đầy đủ vòng đời trong `mock.js` (`test:e2e`), chưa mở endpoint tự phục vụ trên `keys-router.js` của backend thật.
+3. **Đặt lại mật khẩu qua Admin & Lưu trữ S3:** Trang đăng nhập hướng dẫn người quên mật khẩu liên hệ Hospital Administrator (quy trình nội bộ bệnh viện); lưu trữ đám mây `S3` để ở giai đoạn triển khai hạ tầng.

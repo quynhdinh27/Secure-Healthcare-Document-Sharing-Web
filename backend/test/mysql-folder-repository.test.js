@@ -65,6 +65,7 @@ test('rotation claim and renewal enforce current membership, source access and l
         });
         return [{ affectedRows: 1 }];
       }
+      if (sql.includes('COUNT(r.revision_id)')) return [[{ total: 2, done: 1 }]];
       assert.match(sql, /SELECT generation/);
       return [[{ generation: job.generation, leaseExpiresAt: job.leaseExpiresAt }]];
     },

@@ -3,13 +3,16 @@ const { createFolderRouter } = require('./folders/folder-router');
 const { createMysqlFolderRepository } = require('./folders/mysql-folder-repository');
 const { createFolderPolicyVerifiers } = require('./folders/folder-policy-signatures');
 const { queueMysqlFolderRotation } = require('./folders/mysql-folder-rotation-queue');
+const { executeFolderDeletion, startFolderDeletionSweeper } = require('./folders/folder-cleanup-worker');
+const { createUploadBudget } = require('./upload-budget');
 const { canReadRotationSources: mysqlRotationSourceCheck, createMysqlRotationRepository } = require('./rotations/mysql-rotation-repository');
-const { createRotationWorkRouter } = require('./rotations/rotation-router');
+const { createRotationRetryHandler, createRotationWorkRouter } = require('./rotations/rotation-router');
 const { createDocumentRouter } = require('./documents/document-router');
 const { createMysqlDocumentRepository } = require('./documents/mysql-document-repository');
 const { createInMemoryAuditRepository } = require('./audit/in-memory-audit-repository');
 const { createMysqlAuditRepository } = require('./audit/mysql-audit-repository');
 const { createAuditService } = require('./audit/audit-service');
+const { createAuditRouter } = require('./audit/audit-router');
 const { createInMemorySessionRepository } = require('./auth/in-memory-session-repository');
 const { createMysqlSessionRepository } = require('./auth/mysql-session-repository');
 const { createAuthService } = require('./auth/auth-service');
@@ -102,6 +105,8 @@ function createApp({
   let defaultRequireCsrf;
   let defaultRequireAdmin;
   let defaultVerifyFolderDeletionReauth;
+  let activeAuditSvc;
+  let activeUserSvc;
 
   if (authEnabled !== false) {
     const auditSvc = auditService ?? createAuditService({
@@ -109,6 +114,7 @@ function createApp({
         ? createMysqlAuditRepository(mysqlPool)
         : createInMemoryAuditRepository(),
     });
+    activeAuditSvc = auditSvc;
 
     let authSvc = authService;
     let userSvc = userService;
@@ -138,6 +144,7 @@ function createApp({
         auditService: auditSvc,
       });
     }
+    activeUserSvc = userSvc;
 
     const authMiddleware = createAuthMiddleware({ authService: authSvc });
     defaultAuthenticate = authMiddleware.authenticate;
@@ -165,6 +172,7 @@ function createApp({
 
   const useDefaultAuth = !authenticate && authEnabled !== false;
   const routeAuth = authenticate ?? (useDefaultAuth ? defaultAuthenticate : undefined);
+  const routerAuditSvc = (useDefaultAuth || auditService) ? activeAuditSvc : null;
   const folderReauthVerifier = authenticate
     ? verifyFolderDeletionReauth
     : (useDefaultAuth ? defaultVerifyFolderDeletionReauth : verifyFolderDeletionReauth);
@@ -175,6 +183,7 @@ function createApp({
     app.use('/api/v1/users/me/keys', defaultAuthenticate, defaultRequireCsrf, createKeysRouter({
       repository: enrollmentRepository,
       verifyReauth: defaultVerifyFolderDeletionReauth,
+      auditService: routerAuditSvc,
     }));
   }
   folderPolicyKeys ??= mysqlPool && createMysqlKeyDirectory();
@@ -186,6 +195,8 @@ function createApp({
     ? createMysqlDocumentRepository(mysqlPool, { keyDirectory, uploadContextTtlSeconds })
     : undefined);
 
+  const uploadBudget = createUploadBudget({ maxConcurrentPerUser: 2 });
+
   // Mounted before the folders router: its routes (/folders/:id/documents, ...)
   // would otherwise reach the folders router first.
   const documentAuth = useDefaultAuth
@@ -195,15 +206,43 @@ function createApp({
     authenticate: documentAuth,
     documentRepository: documents,
     objectStorage,
+    auditService: routerAuditSvc,
+    uploadBudget,
     maxUploadBytes,
   }));
 
+  const onFolderDeletionQueued = mysqlPool && objectStorage && !folderRepository
+    ? ({ operationId, folderId }) => executeFolderDeletion({
+      pool: mysqlPool,
+      objectStorage,
+      operationId,
+      folderId,
+      auditService: routerAuditSvc,
+    })
+    : null;
+  if (mysqlPool && objectStorage && (!folderRepository || !documentRepository)) {
+    startFolderDeletionSweeper({
+      pool: mysqlPool,
+      objectStorage,
+      auditService: routerAuditSvc,
+      sweepFolders: !folderRepository,
+      sweepObjects: !documentRepository,
+    });
+  }
+  const activeKeyDir = folderPolicyKeys ?? keyDirectory;
+  const listOwnerSigningKeys = mysqlPool && typeof activeKeyDir?.listSigningKeysForUser === 'function'
+    ? (ownerId) => activeKeyDir.listSigningKeysForUser(mysqlPool, ownerId)
+    : null;
   const folderRouterOptions = {
     folderRepository: repository,
     verifyInitialFolderPolicy: verifyInitialFolderPolicy ?? policyVerifiers.verifyInitialFolderPolicy,
     verifyFolderPolicy: verifyFolderPolicy ?? policyVerifiers.verifyFolderPolicy,
     queueFolderRotation: queueFolderRotation ?? (mysqlPool && !folderRepository ? queueMysqlFolderRotation : undefined),
     verifyFolderDeletionReauth: folderReauthVerifier,
+    auditService: routerAuditSvc,
+    onFolderDeletionQueued,
+    listOwnerSigningKeys,
+    maxUploadBytes,
   };
   if (useDefaultAuth) {
     app.use(
@@ -231,18 +270,20 @@ function createApp({
     response.json(await repository.getDashboardSummary(request.user.id));
   });
   app.use('/api/v1/dashboard', dashboard);
-  const rotationWork = mysqlPool && !folderRepository && keyDirectory && objectStorage
+  const rotationRepository = mysqlPool && !folderRepository
     ? createMysqlRotationRepository(mysqlPool, keyDirectory)
     : undefined;
+  const rotationWork = keyDirectory && objectStorage ? rotationRepository : undefined;
   canReadRotationSources ??= rotationWork && mysqlRotationSourceCheck;
   const rotations = express.Router();
   if (routeAuth) rotations.use(routeAuth);
   if (useDefaultAuth) rotations.use(defaultRequireCsrf, adminFolderMutationGuard);
-  rotations.use((request, response, next) => {
+  function requireRotationUser(request, response, next) {
     response.set('Cache-Control', 'no-store');
     if (!request.user?.id) return response.status(401).json({ code: 'UNAUTHENTICATED' });
-    next();
-  });
+    return next();
+  }
+  rotations.use(requireRotationUser);
   rotations.get('/', async function listRotations(request, response) {
     const page = request.query.page ?? '1';
     if (typeof page !== 'string' || !/^[1-9][0-9]{0,8}$/.test(page)) {
@@ -257,13 +298,19 @@ function createApp({
       nextPage,
     });
   });
-  rotations.use('/:rotationId', (request, response, next) => {
+  function validateRotationId(request, response, next) {
     const { rotationId } = request.params;
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(rotationId)) {
       return response.status(400).json({ code: 'INVALID_ROTATION_ID' });
     }
-    next();
-  });
+    return next();
+  }
+  rotations.use('/:rotationId', validateRotationId);
+  app.post('/api/v1/rotations/:rotationId/retry',
+    ...(routeAuth ? [routeAuth] : []), requireRotationUser,
+    defaultRequireCsrf ?? createAuthMiddleware({}).requireCsrf,
+    adminFolderMutationGuard, validateRotationId,
+    createRotationRetryHandler({ repository: rotationRepository, auditService: routerAuditSvc }));
   rotations.get('/:rotationId', async function getRotation(request, response) {
     if (typeof repository?.findRotationForUser !== 'function') {
       return response.status(503).json({ code: 'FOLDER_SERVICE_UNAVAILABLE' });
@@ -273,13 +320,17 @@ function createApp({
     );
     if (!rotation) return response.status(404).json({ code: 'ROTATION_NOT_FOUND' });
     if (!rotationWork) return response.json(rotation);
-    const { canReview, leaseActive, ...details } = rotation;
-    if (details.status !== 'IN_PROGRESS' || !leaseActive || !canReview) return response.json(details);
+    if (rotation.status !== 'IN_PROGRESS') return response.json(rotation);
     const progress = await rotationWork.readProgress({
-      rotationId: details.rotationId, generation: details.generation, userId: String(request.user.id),
+      rotationId: rotation.rotationId, generation: rotation.generation, userId: String(request.user.id),
     });
-    if (progress.code) return response.json(details);
-    return response.json({ ...details, ...progress, canClaim: details.canClaim && progress.done < progress.total });
+    if (progress.code) return response.json(rotation);
+    return response.json({
+      ...rotation,
+      ...progress,
+      status: progress.awaitingOwner ? 'WAITING_FOR_OWNER' : rotation.status,
+      canClaim: rotation.canClaim && !progress.awaitingOwner,
+    });
   });
   rotations.post('/:rotationId/claim', async function claimRotation(request, response) {
     if (typeof canReadRotationSources !== 'function' || typeof repository?.claimRotationForUser !== 'function') {
@@ -288,6 +339,18 @@ function createApp({
     const result = await repository.claimRotationForUser(request.user.id, request.params.rotationId, canReadRotationSources);
     if (result.code === 'ROTATION_NOT_FOUND') return response.status(404).json(result);
     if (result.code) return response.status(409).json(result);
+    if (routerAuditSvc?.record) {
+      await routerAuditSvc.record({
+        actorId: String(request.user.id),
+        actionType: 'ROTATION_CLAIMED',
+        targetType: 'ROTATION',
+        targetId: request.params.rotationId,
+        folderId: result._audit?.folderId ?? result.folderId ?? null,
+        result: 'SUCCESS',
+        details: { generation: result.generation ?? null },
+        ipAddress: request.ip ?? null,
+      }).catch(() => {});
+    }
     response.json(result);
   });
   rotations.post('/:rotationId/lease/renew', express.json(), async function renewRotationLease(request, response) {
@@ -307,7 +370,7 @@ function createApp({
   });
   if (rotationWork) {
     rotations.use('/:rotationId', createRotationWorkRouter({
-      repository: rotationWork, objectStorage, maxUploadBytes,
+      repository: rotationWork, objectStorage, auditService: routerAuditSvc, uploadBudget, maxUploadBytes,
     }));
   }
   app.use('/api/v1/key-rotations', rotations);
@@ -326,6 +389,35 @@ function createApp({
     response.json(operation);
   });
   app.use('/api/v1/operations', operations);
+
+  if (activeAuditSvc) {
+    app.use('/api/v1/audit-events', createAuditRouter({
+      auditService: activeAuditSvc,
+      folderRepository: repository,
+      authenticate: routeAuth,
+    }));
+  }
+
+  if (activeUserSvc) {
+    const departments = express.Router();
+    if (routeAuth) departments.use(routeAuth);
+    departments.get('/', async function listDepartments(request, response) {
+      response.set('Cache-Control', 'no-store');
+      if (!request.user?.id) return response.status(401).json({ code: 'UNAUTHENTICATED' });
+      response.status(200).json(await activeUserSvc.listDepartments());
+    });
+    app.use('/api/v1/departments', departments);
+  }
+
+  app.get('/health/ready', async (_request, response) => {
+    if (!mysqlPool) return response.status(200).json({ status: 'ok', mode: 'in-memory' });
+    try {
+      await mysqlPool.query('SELECT 1');
+      return response.status(200).json({ status: 'ok' });
+    } catch {
+      return response.status(503).json({ code: 'SERVICE_UNAVAILABLE' });
+    }
+  });
 
   app.use((error, _request, response, next) => {
     if (response.headersSent) return next(error);

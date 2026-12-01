@@ -140,7 +140,9 @@ function createMysqlUserRepository(pool) {
            CAST(u.department_id AS CHAR) AS departmentId,
            d.department_name AS departmentName,
            u.account_type AS accountType,
-           u.account_status AS accountStatus
+           u.account_status AS accountStatus,
+           EXISTS (SELECT 1 FROM User_Key k WHERE k.user_id = u.user_id AND k.purpose = 'ENCRYPTION' AND k.status = 'ACTIVE')
+             AND EXISTS (SELECT 1 FROM User_Key k WHERE k.user_id = u.user_id AND k.purpose = 'SIGNING' AND k.status = 'ACTIVE') AS hasKeys
          FROM \`User\` AS u
          LEFT JOIN Department AS d ON d.department_id = u.department_id
          WHERE ${conditions.join(' AND ')}
@@ -156,10 +158,11 @@ function createMysqlUserRepository(pool) {
         departmentName: row.departmentName ?? null,
         accountType: row.accountType,
         accountStatus: row.accountStatus,
+        hasKeys: Number(row.hasKeys) === 1,
       }));
     },
 
-    async listAdminUsers({ query = '', status = null, accountType = null, page = 1, pageSize = 20 }) {
+    async listAdminUsers({ query = '', status = null, accountType = null, departmentId = null, page = 1, pageSize = 20 }) {
       const conditions = [];
       const params = [];
       const trimmed = query.trim().toLowerCase();
@@ -170,6 +173,10 @@ function createMysqlUserRepository(pool) {
       if (accountType) {
         conditions.push('u.account_type = ?');
         params.push(accountType);
+      }
+      if (departmentId) {
+        conditions.push('u.department_id = ?');
+        params.push(departmentId);
       }
       if (trimmed.length > 0) {
         const pattern = `%${escapeLikePattern(trimmed)}%`;
@@ -371,6 +378,22 @@ function createMysqlUserRepository(pool) {
         const [rows] = await connection.execute(`${ADMIN_USER_SELECT} WHERE u.user_id = ?`, [userId]);
         return { user: normalizeUserRow(rows[0]), previousStatus: existing.accountStatus };
       });
+    },
+
+    async listDepartments() {
+      const [rows] = await pool.execute(
+        `SELECT
+           CAST(department_id AS CHAR) AS departmentId,
+           department_code AS departmentCode,
+           department_name AS departmentName
+         FROM Department
+         ORDER BY department_name ASC, department_id ASC`,
+      );
+      return rows.map((row) => ({
+        departmentId: String(row.departmentId),
+        departmentCode: row.departmentCode,
+        departmentName: row.departmentName,
+      }));
     },
   };
 }

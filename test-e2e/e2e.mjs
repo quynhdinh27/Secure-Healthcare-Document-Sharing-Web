@@ -1,11 +1,16 @@
 import 'fake-indexeddb/auto';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server.browser';
+import { EditMeta } from '../src/pages/DocumentDetails.jsx';
+import { ConfirmUnverifiedDownload } from '../src/components/FileVerification.jsx';
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
 import { api } from '../src/api/endpoints.js';
+import { nUser } from '../src/api/normalize.js';
 import * as V from '../src/services/vault.js';
 import * as D from '../src/services/documents.js';
 import * as ROT from '../src/services/rotation.js';
-import { signFolderPolicy, signInitialFolderPolicy, loadLocalKey } from '../src/crypto/index.js';
+import { signFolderPolicy, signInitialFolderPolicy, loadLocalKey, removeLocalKey } from '../src/crypto/index.js';
 const { openVersion } = D;
 
 let n = 0; const ok = (c, m) => { if (!c) { console.error('FAIL:', m); process.exit(1); } console.log(`ok ${String(++n).padStart(2)}  ${m}`); };
@@ -15,11 +20,53 @@ const mkFile = (txt, name) => new File([new TextEncoder().encode(txt)], name, { 
 const text = async (o) => new TextDecoder().decode(await o.blob.arrayBuffer());
 const PASS = 'correct horse battery';
 
+const edit = renderToStaticMarkup(createElement(EditMeta, {
+  doc: { id: 'example', title: 'Referral letter', category: 'OTHER' },
+  onClose() {},
+  onDone() {},
+}));
+ok(edit.includes('role="dialog"') && edit.includes('Edit title and category')
+  && edit.includes('value="Referral letter"') && edit.includes('<select'), 'Edit title & category renders its dialog with the current document fields');
+const invalidTitle = renderToStaticMarkup(createElement(EditMeta, {
+  doc: { id: 'example', title: 'a'.repeat(256), category: 'OTHER' },
+  onClose() {},
+  onDone() {},
+}));
+ok(invalidTitle.includes('role="alert">Use 255 characters or fewer') && invalidTitle.includes('aria-invalid="true"'),
+  'Edit title & category flags an overlong title inside the dialog');
+
+for (const [state, warning] of [
+  ['partial', 'Verification incomplete'],
+  ['legacy', 'Older file · limited verification'],
+]) {
+  let saved = false;
+  const dialog = renderToStaticMarkup(createElement(ConfirmUnverifiedDownload, {
+    result: { [state]: true, confirmSave() { saved = true; } },
+    onClose() {},
+  }));
+  ok(dialog.includes('role="dialog"') && dialog.includes(warning) && dialog.includes('Save anyway') && !saved,
+    `${state} verification renders an explicit save confirmation`);
+}
+
 /* --- riley: keys + folder + uploads --- */
 let riley = await login('riley@hospital.org');
+let setupActive = true;
+await V.setupKeys(riley.userId, PASS, (step) => {
+  if (step === 'Creating encryption key…') setupActive = false;
+}, () => setupActive);
+const interrupted = await V.keyOverview(riley.userId);
+ok(interrupted.SIGN?.status === 'ACTIVE' && !interrupted.ENC, 'setup interrupted after activation of the signing key');
+await rejects(V.setupKeys(riley.userId, 'a different recovery passphrase'), /passphrase you chose for your first key/,
+  'resuming setup requires the passphrase for the active signing key');
+ok(!(await V.keyOverview(riley.userId)).ENC, 'mismatched recovery passphrase does not enroll the missing key');
 await V.setupKeys(riley.userId, PASS);
 let ov = await V.keyOverview(riley.userId);
 ok(ov.ENC?.status === 'ACTIVE' && ov.SIGN?.status === 'ACTIVE' && ov.ENC.onDevice, 'riley: 2 key pairs ACTIVE, private keys on device');
+await Promise.all([ov.SIGN, ov.ENC].map((key) => removeLocalKey(riley.userId, key.id)));
+ok((await V.deviceKeyReadiness(riley.userId)).status === 'MISSING_LOCAL', 'simulated new browser requires key recovery');
+await V.restoreKey(riley.userId, ov.SIGN, PASS);
+await V.restoreKey(riley.userId, ov.ENC, PASS);
+ok((await V.deviceKeyReadiness(riley.userId)).status === 'READY', 'the same first passphrase restores both keys after resumed setup');
 const oldEncId = ov.ENC.id;
 
 const folderId = crypto.randomUUID();
@@ -141,4 +188,18 @@ const f2 = crypto.randomUUID();
 await revoke(f2, alex.userId);
 const ej = (await api.listRotations()).filter((j) => j.folderId === f2);
 ok(ej.length === 2 && ej.every((j) => j.status === 'COMPLETED' && j.total === 0), 'empty folder: member added + revoked → 2 completed jobs (0/0), nothing "not needed"');
+
+let sameRoute = true;
+const guardedDeletion = api.deleteFolder(f2, { isActive: () => sameRoute });
+sameRoute = false;
+await rejects(guardedDeletion, /aborted/, 'folder deletion is cancelled before dispatch when the route changes');
+ok((await api.getFolder(f2)).folderId === f2, 'cancelled deletion leaves the folder intact');
+
+await login('admin@hospital.org');
+const newAdmin = await api.createAdminUser({ name: 'Demo Administrator', email: 'new-admin@hospital.org', accountType: 'ADMIN' });
+ok((await api.listAdminUsersPage()).items.some((user) => user.userId === newAdmin.userId && nUser(user).isAdmin),
+  'mock account creation persists the Hospital Administrator account type');
+ok(nUser(await login(newAdmin.email)).isAdmin && (await api.listAdminUsersPage()).items.length > 0,
+  'a newly created mock Hospital Administrator can sign in and use the admin API');
+
 console.log('\nALL PASSED');
