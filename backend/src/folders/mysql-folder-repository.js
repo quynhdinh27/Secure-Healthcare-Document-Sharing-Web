@@ -1,6 +1,8 @@
+const { folderCryptoState, isFolderReady } = require('../kmdm/policy/folder-crypto-state');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { cancelMysqlFolderRotations } = require('./mysql-folder-rotation-queue');
-const { isFullyStaged, readStagedCounts, rotationAwaitingOwnerSql, stagedKeysAreCurrent } = require('../rotations/rotation-progress');
+const { cancelMysqlFolderRotations } = require('../kmdm/rotations/mysql-folder-rotation-queue');
+const { rotationAwaitingOwnerSql } = require('../kmdm/rotations/rotation-progress');
+const { claimRotation, renewRotationLease } = require('../kmdm/rotations/rotation-lease');
 
 const memberFoldersQuery = `
   SELECT f.folder_id AS folderId, f.folder_name AS name, f.episode_ref AS treatmentReference,
@@ -30,25 +32,6 @@ function toEntry({ role, status, ...folder }) {
   return { folder, membership: { role, status } };
 }
 
-function folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) {
-  switch (rotationStatus) {
-    case 'PENDING':
-      return 'ROTATING';
-    case 'IN_PROGRESS':
-      if (Number(awaitingOwner) === 1) return 'WAITING_FOR_OWNER';
-      return Number(leaseExpired) === 1 ? 'WAITING_FOR_CLIENT' : 'ROTATING';
-    case 'WAITING_FOR_CLIENT':
-    case 'WAITING_FOR_KEY':
-    case 'WAITING_FOR_OWNER':
-    case 'FAILED':
-      return rotationStatus;
-    case 'COMPLETED':
-      return 'READY';
-    default:
-      return null;
-  }
-}
-
 async function writeMemberChange(connection, { folderId, ownerId, action, target }) {
   if (action === 'ADD_MEMBER') {
     await connection.execute(
@@ -68,7 +51,7 @@ async function writeMemberChange(connection, { folderId, ownerId, action, target
 }
 
 async function commitMemberChange(connection, input) {
-  const { ownerId, folderId, membershipId, action, policyContextId, ownerSignature, verifyFolderPolicy, queueFolderRotation } = input;
+  const { ownerId, folderId, membershipId, action, policyContextId, ownerSignature, signingKeyId, verifyFolderPolicy, queueFolderRotation } = input;
   // Serialize folder policy changes with context creation.
   await connection.execute('SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR UPDATE', [folderId]);
   const [[owner]] = await connection.execute(
@@ -94,9 +77,9 @@ async function commitMemberChange(connection, input) {
 
   // Verify the signature over the stored context using the active, account-bound key.
   // For ADD_MEMBER the verifier also checks the target account and both active keys.
-  const verified = await verifyFolderPolicy({ connection, ownerId, context, ownerSignature });
+  const verified = await verifyFolderPolicy({ connection, ownerId, context, ownerSignature, signingKeyId });
   if (verified !== true) {
-    return { code: verified?.code === 'MEMBER_KEYS_UNAVAILABLE' ? verified.code : 'INVALID_SIGNATURE' };
+    return { code: verified?.code ?? 'INVALID_SIGNATURE' };
   }
 
   const updated = await writeMemberChange(connection, { folderId, ownerId, action, target: context.target });
@@ -104,7 +87,7 @@ async function commitMemberChange(connection, input) {
   const policyVersion = context.proposedPolicy.policyVersion;
   await connection.execute(
     'INSERT INTO Folder_Policy (folder_id, policy_version, signed_policy) VALUES (?, ?, ?)',
-    [folderId, policyVersion, JSON.stringify({ context, ownerSignature })],
+    [folderId, policyVersion, JSON.stringify({ context, ownerSignature, signingKeyId })],
   );
   const [consumed] = await connection.execute(`
     UPDATE Folder_Policy_Context SET consumed_at = UTC_TIMESTAMP(3)
@@ -115,94 +98,6 @@ async function commitMemberChange(connection, input) {
   const rotationId = await queueFolderRotation({ connection, folderId, policyVersion, ownerId, action });
   if (!rotationId) throw new Error('Folder rotation was not queued');
   return { policyVersion, rotationId };
-}
-
-async function lockRotationForUser(connection, userId, rotationId) {
-  const [[location]] = await connection.execute(
-    'SELECT folder_id AS folderId FROM Folder_Rotation_Job WHERE rotation_id = ?', [rotationId],
-  );
-  if (!location) return null;
-
-  // Use the same lock order as membership changes and job cancellation.
-  await connection.execute('SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR UPDATE', [location.folderId]);
-  const [[job]] = await connection.execute(`
-    SELECT j.folder_id AS folderId, j.policy_version AS policyVersion, j.status, j.generation, m.role,
-           CAST(j.executor_id AS CHAR) AS executorId,
-           j.lease_expires_at > UTC_TIMESTAMP(3) AS leaseActive,
-           DATE_FORMAT(j.lease_expires_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS leaseExpiresAt
-    FROM Folder_Rotation_Job AS j
-    INNER JOIN Folder_Membership AS m ON m.folder_id = j.folder_id
-    WHERE j.rotation_id = ? AND m.user_id = ?
-      AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
-    FOR UPDATE
-  `, [rotationId, userId]);
-  return job ?? null;
-}
-
-async function readRotationLease(connection, rotationId) {
-  const [[lease]] = await connection.execute(`
-    SELECT generation, DATE_FORMAT(lease_expires_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS leaseExpiresAt
-    FROM Folder_Rotation_Job WHERE rotation_id = ? FOR UPDATE
-  `, [rotationId]);
-  return { rotationId, ...lease, status: 'IN_PROGRESS' };
-}
-
-async function claimRotation(connection, userId, rotationId, canReadRotationSources) {
-  const job = await lockRotationForUser(connection, userId, rotationId);
-  if (!job) return { code: 'ROTATION_NOT_FOUND' };
-  if (!['PENDING', 'WAITING_FOR_CLIENT', 'IN_PROGRESS'].includes(job.status)) {
-    return { code: 'ROTATION_NOT_CLAIMABLE' };
-  }
-
-  const leaseActive = job.status === 'IN_PROGRESS' && Number(job.leaseActive) === 1;
-  if (leaseActive && job.executorId !== String(userId)) return { code: 'ROTATION_ALREADY_CLAIMED' };
-  const preparation = { rotationId, ...job };
-  const fullyStaged = job.status === 'IN_PROGRESS' && isFullyStaged(await readStagedCounts(connection, preparation));
-  if (fullyStaged && await stagedKeysAreCurrent(connection, preparation)) {
-    return { code: 'ROTATION_AWAITING_OWNER' };
-  }
-
-  // The source checker performs server-side checks using current reads on this connection.
-  if (await canReadRotationSources({ connection, userId, rotationId, folderId: job.folderId, policyVersion: job.policyVersion }) !== true) {
-    return { code: 'ROTATION_SOURCE_UNAVAILABLE' };
-  }
-
-  if (leaseActive && !fullyStaged) {
-    const out = { rotationId, generation: job.generation, leaseExpiresAt: job.leaseExpiresAt, status: 'IN_PROGRESS' };
-    Object.defineProperty(out, '_audit', { value: { folderId: job.folderId }, enumerable: false });
-    return out;
-  }
-
-  await connection.execute(`
-    UPDATE Folder_Rotation_Job
-    SET status = 'IN_PROGRESS', executor_id = ?, generation = generation + 1,
-        lease_expires_at = UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE
-    WHERE rotation_id = ?
-  `, [userId, rotationId]);
-  const out = await readRotationLease(connection, rotationId);
-  Object.defineProperty(out, '_audit', { value: { folderId: job.folderId }, enumerable: false });
-  return out;
-}
-
-async function renewRotationLease(connection, userId, rotationId, generation, canReadRotationSources) {
-  const job = await lockRotationForUser(connection, userId, rotationId);
-  if (!job) return { code: 'ROTATION_NOT_FOUND' };
-  if (job.status !== 'IN_PROGRESS' || job.executorId !== String(userId)
-      || job.generation !== generation || Number(job.leaseActive) !== 1) {
-    return { code: 'LEASE_EXPIRED' };
-  }
-
-  if (await canReadRotationSources({ connection, userId, rotationId, folderId: job.folderId, policyVersion: job.policyVersion }) !== true) {
-    return { code: 'ROTATION_SOURCE_UNAVAILABLE' };
-  }
-
-  const [result] = await connection.execute(`
-    UPDATE Folder_Rotation_Job
-    SET lease_expires_at = UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE
-    WHERE rotation_id = ? AND lease_expires_at > UTC_TIMESTAMP(3)
-  `, [rotationId]);
-  if (result.affectedRows !== 1) return { code: 'LEASE_EXPIRED' };
-  return readRotationLease(connection, rotationId);
 }
 
 async function beginFolderDeletion(connection, ownerId, folderId) {
@@ -447,7 +342,8 @@ function createMysqlFolderRepository(pool) {
       const [[row]] = await pool.execute(`
         SELECT detail.*, j.status AS rotationStatus,
                COALESCE(j.lease_expires_at <= UTC_TIMESTAMP(3), 1) AS leaseExpired,
-               ${rotationAwaitingOwnerSql} AS awaitingOwner
+               ${rotationAwaitingOwnerSql} AS awaitingOwner,
+               EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS o WHERE o.folder_id = detail.folderId) AS deleting
         FROM (
           SELECT folder.*,
                  (SELECT MAX(p.policy_version) FROM Folder_Policy AS p
@@ -458,8 +354,11 @@ function createMysqlFolderRepository(pool) {
           ON j.folder_id = detail.folderId AND j.policy_version = detail.policyVersion
       `, [userId, folderId]);
       if (!row) return null;
-      const { rotationStatus, leaseExpired, awaitingOwner, ...detail } = row;
-      return toEntry({ ...detail, cryptoState: folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) });
+      const { rotationStatus, leaseExpired, awaitingOwner, deleting, ...detail } = row;
+      return {
+        ...toEntry({ ...detail, cryptoState: folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) }),
+        readyForUpload: isFolderReady({ policyVersion: detail.policyVersion, rotationStatus, deleting }),
+      };
     },
 
     async findPolicyForUser(userId, folderId, policyVersion) {
@@ -590,4 +489,4 @@ function createMysqlFolderRepository(pool) {
   };
 }
 
-module.exports = { createMysqlFolderRepository, lockRotationForUser };
+module.exports = { createMysqlFolderRepository };

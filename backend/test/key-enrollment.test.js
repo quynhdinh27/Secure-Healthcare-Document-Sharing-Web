@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
-const { createMysqlKeyEnrollmentRepository } = require('../src/keys/mysql-key-enrollment-repository');
+const { createMysqlKeyEnrollmentRepository } = require('../src/kmdm/keys/mysql-key-enrollment-repository');
 
 // Keep the SQL adapter exercised while running the real HTTP and crypto paths without a database.
 function createPoolFixture() {

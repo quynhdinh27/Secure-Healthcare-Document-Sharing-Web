@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { completeFolderRotations } = require('../scripts/dev-complete-rotations.cjs');
-const { queueMysqlFolderRotation } = require('../src/folders/mysql-folder-rotation-queue');
+const { queueMysqlFolderRotation } = require('../src/kmdm/rotations/mysql-folder-rotation-queue');
 const { createFakeMysql } = require('./helpers/fake-mysql');
 
 test('membership changes settle rotations only when a folder has no documents', async () => {

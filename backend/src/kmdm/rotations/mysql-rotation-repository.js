@@ -1,6 +1,8 @@
 const canonicalize = require('canonicalize');
-const { sha256Hex, verifyDocumentUpload, verifyManifestSignature } = require('../documents/document-manifest');
-const { lockRotationForUser } = require('../folders/mysql-folder-repository');
+const { storeEnvelopes } = require('../distribution/envelope-repository');
+const { readRotationRecipients } = require('../distribution/recipient-resolver');
+const { sha256Hex, verifyDocumentUpload, verifyManifestSignature } = require('../verification/document-manifest');
+const { lockRotationForUser } = require('./rotation-lease');
 const { isFullyStaged, readStagedCounts, stagedKeysAreCurrent } = require('./rotation-progress');
 
 const PAGE_SIZE = 100;
@@ -34,23 +36,6 @@ async function canReadRotationSources({ connection, userId, folderId, policyVers
     FOR SHARE
   `, [userId, folderId]);
   return sources.length > 0 && sources.every(({ revisionId, ownKeyId }) => revisionId && ownKeyId);
-}
-
-async function readRecipients(connection, folderId) {
-  // Lock account and key rows while staging or publishing. Key activation uses an exclusive account lock.
-  const [rows] = await connection.execute(`
-    SELECT CAST(m.user_id AS CHAR) AS userId, CAST(m.membership_id AS CHAR) AS membershipId,
-           k.key_id AS keyId, k.fingerprint, k.public_key_jwk AS publicKeyJwk
-    FROM Folder_Membership AS m
-    INNER JOIN \`User\` AS u ON u.user_id = m.user_id
-    LEFT JOIN User_Key AS k ON k.user_id = u.user_id AND u.account_status = 'ACTIVE'
-      AND k.purpose = 'ENCRYPTION' AND k.status = 'ACTIVE'
-    WHERE m.folder_id = ? AND m.status = 'ACTIVE'
-    ORDER BY m.user_id
-    FOR SHARE
-  `, [folderId]);
-  if (rows.some(({ keyId }) => !keyId)) return null;
-  return rows.map((row) => ({ ...row, publicKeyJwk: parseJson(row.publicKeyJwk) }));
 }
 
 async function readActiveSigner(connection, userId) {
@@ -299,7 +284,7 @@ function createMysqlRotationRepository(pool, keyDirectory) {
 
     listItems(input) {
       return withJob(input, 'review', async (connection, job) => {
-        const recipients = await readRecipients(connection, job.folderId);
+        const recipients = await readRotationRecipients(connection, job.folderId);
         if (!recipients) return { code: 'RECIPIENT_KEY_MISSING' };
         const signer = await readActiveSigner(connection, input.userId);
         if (!signer) return { code: 'SIGNING_KEY_MISSING' };
@@ -379,7 +364,7 @@ function createMysqlRotationRepository(pool, keyDirectory) {
         `, [input.rotationId, input.generation, item.versionId]);
         if (existing) return { code: 'ROTATION_ITEM_ALREADY_STAGED' };
         if (input.manifest.revisionId === item.revisionId) return { code: 'MANIFEST_MISMATCH' };
-        const recipients = await readRecipients(connection, job.folderId);
+        const recipients = await readRotationRecipients(connection, job.folderId);
         if (!recipients) return { code: 'RECIPIENT_KEY_MISSING' };
         const signer = await readActiveSigner(connection, input.userId);
         if (!signer) return { code: 'SIGNING_KEY_MISSING' };
@@ -418,12 +403,7 @@ function createMysqlRotationRepository(pool, keyDirectory) {
           if (error.code === 'ER_DUP_ENTRY') return { code: 'ROTATION_REVISION_CONFLICT' };
           throw error;
         }
-        for (const envelope of verified.envelopes) {
-          await connection.execute(`
-            INSERT INTO DEK_Envelope (revision_id, recipient_user_id, recipient_membership_id, recipient_key_id, wrapped_dek)
-            VALUES (?, ?, ?, ?, ?)
-          `, [context.revisionId, envelope.userId, envelope.membershipId, envelope.keyId, envelope.wrappedDek]);
-        }
+        await storeEnvelopes(connection, context.revisionId, verified.envelopes);
         if (input.reservedObject) {
           await connection.execute(
             'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',
@@ -439,7 +419,7 @@ function createMysqlRotationRepository(pool, keyDirectory) {
         const signer = await readActiveSigner(connection, input.userId);
         const executor = await readActiveSigner(connection, job.executorId);
         if (!signer || !executor) return { code: 'SIGNING_KEY_MISSING' };
-        const recipients = await readRecipients(connection, job.folderId);
+        const recipients = await readRotationRecipients(connection, job.folderId);
         if (!recipients) return { code: 'RECIPIENT_KEY_MISSING' };
         const [rows] = await connection.execute(`
           SELECT v.version_id AS itemId, source.revision_id AS sourceRevisionId, source.signed_manifest AS sourceEvidence,

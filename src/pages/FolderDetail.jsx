@@ -143,7 +143,7 @@ export default function FolderDetail({ membersOnly }) {
   return (
     <Async state={folder}>
       {(f) => {
-        const canUpload = canWrite(f.role) && f.status === 'ACTIVE' && String(f.cryptoState).toUpperCase() === 'READY';
+        const canUpload = f.permissions?.upload ?? (canWrite(f.role) && f.status === 'ACTIVE' && String(f.cryptoState).toUpperCase() === 'READY');
         const upload = `/folders/${f.id}/upload`;
         return (
           <>
@@ -167,7 +167,7 @@ export default function FolderDetail({ membersOnly }) {
                   Upload document
                 </Button>
               )}
-              {!membersOnly && canWrite(f.role) && (
+              {!membersOnly && (f.permissions?.renameFolder ?? canWrite(f.role)) && (
                 <details className="action-menu">
                   <summary className="btn">Folder actions</summary>
                   <div className="action-menu-items">

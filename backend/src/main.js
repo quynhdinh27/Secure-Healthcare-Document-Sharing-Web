@@ -1,7 +1,8 @@
 const mysql = require('mysql2/promise');
+const { readFileSync } = require('node:fs');
 const { devHeaderAuth } = require('./auth/dev-header-auth');
 const { loadConfig, loadDotEnv } = require('./config');
-const { createMysqlKeyDirectory } = require('./keys/mysql-key-directory');
+const { createMysqlKeyDirectory, createSigningCertificateAuthority } = require('./kmdm');
 const { createApp } = require('./server');
 const { createLocalObjectStorage } = require('./storage/local-object-storage');
 
@@ -19,7 +20,12 @@ function buildApp({ config, pool }) {
   if (!isDevAuth && config.authMode !== 'session') {
     throw new Error(`Unsupported AUTH_MODE: ${config.authMode}`);
   }
+  const signingCertificateAuthority = config.signingCaPath
+    ? createSigningCertificateAuthority(readFileSync(config.signingCaPath))
+    : null;
   return createApp({
+    requireSigningCertificate: !isDevAuth,
+    signingCertificateAuthority,
     authenticate: isDevAuth ? devHeaderAuth : undefined,
     mysqlPool: pool,
     keyDirectory: createMysqlKeyDirectory(),
@@ -36,16 +42,23 @@ async function main() {
   loadDotEnv();
   const config = loadConfig();
   const pool = createPool(config.db);
-  await pool.query('SELECT 1');
+  let app;
+  try {
+    app = buildApp({ config, pool });
+    await pool.query('SELECT 1');
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
   if (config.authMode === 'dev') {
     // Dev header auth trusts any caller, so the dev server only listens on loopback.
-    buildApp({ config, pool }).listen(config.port, '127.0.0.1', () => {
+    app.listen(config.port, '127.0.0.1', () => {
       console.log(`Backend running at http://localhost:${config.port}`);
       console.warn('AUTH_MODE=dev: X-Dev-User-Id identifies the caller. Development use only.');
     });
     return;
   }
-  buildApp({ config, pool }).listen(config.port, () => {
+  app.listen(config.port, () => {
     console.log(`Backend running at http://localhost:${config.port}`);
   });
 }

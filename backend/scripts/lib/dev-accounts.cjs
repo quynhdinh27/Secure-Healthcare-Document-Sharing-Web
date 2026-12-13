@@ -5,7 +5,7 @@ const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const canonicalize = require('canonicalize');
-const { fingerprintPublicJwk, toPublicJwk } = require('../../src/keys/mysql-key-directory');
+const { fingerprintPublicJwk, toPublicJwk } = require('../../src/kmdm/keys/mysql-key-directory');
 const { buildApp } = require('../../src/main');
 
 const { subtle } = webcrypto;

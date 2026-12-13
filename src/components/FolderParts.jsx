@@ -147,7 +147,7 @@ export function ActivityPanel({ folderId }) {
 export function MembersPanel({ folder, members, reload }) {
   const { user } = useAuth();
   const toast = useToast();
-  const isOwner = folder.role === 'OWNER';
+  const isOwner = folder.permissions?.manageMembers ?? (folder.role === 'OWNER');
   const [modal, setModal] = useState(null);
 
   async function signedChange(action, target, call) {
@@ -159,8 +159,18 @@ export function MembersPanel({ folder, members, reload }) {
       await call({ contextId: ctx.contextId, signedPolicy });
     } else {
       const ctx = await api.createPolicyContext(folder.id, { action, ...target });
-      const ownerSignature = await signBackendPolicyContext({ context: ctx, signer });
-      await call({ policyContextId: ctx.contextId, ownerSignature });
+      const ownerSignature = await signBackendPolicyContext({ context: ctx, signer, signingKeyId: signer.keyId });
+      try {
+        await call({ policyContextId: ctx.contextId, ownerSignature, signingKeyId: signer.keyId });
+      } catch (error) {
+        if (error.code === 'SIGNING_CERTIFICATE_REQUIRED' || error.code === 'SIGNING_CERTIFICATE_INVALID') {
+          throw new Error('Ask your hospital operator to verify that your signing key has a valid certificate.');
+        }
+        if (error.code === 'SIGNING_CA_UNAVAILABLE') {
+          throw new Error('The hospital signing certificate authority is unavailable.');
+        }
+        throw error;
+      }
     }
     toast('Saved. Key rotation has been queued for this folder.');
     setModal(null);

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createMysqlFolderRepository } = require('../src/folders/mysql-folder-repository');
-const { queueMysqlFolderRotation } = require('../src/folders/mysql-folder-rotation-queue');
+const { queueMysqlFolderRotation } = require('../src/kmdm/rotations/mysql-folder-rotation-queue');
 
 test('folder deletion rolls back if rotation cancellation fails', async () => {
   const events = [];
@@ -284,13 +284,17 @@ test('member revocation commits policy and rotation together and rolls back if r
     expectedPolicyVersion: 1, proposedPolicy: { policyVersion: 2 },
   };
   let expired = false;
+  let certificateInvalid = false;
   let failRotation = false;
   let rotationId;
   const connection = {
     async beginTransaction() { events.push('begin'); },
     async execute(sql, args) {
       if (sql.includes('FROM Treatment_Folder')) return [[{ folder_id: 'A' }]];
-      if (sql.includes('FROM Folder_Membership')) return [[{ membershipId: '1' }]];
+      if (sql.includes('FROM Folder_Membership')) {
+        assert.match(sql, /role = 'OWNER' AND status = 'ACTIVE' FOR UPDATE/);
+        return [args[1] === '7' ? [{ membershipId: '1' }] : []];
+      }
       if (sql.includes('FROM Folder_Policy_Context')) return [[{ payload: context, expired }]];
       if (sql.includes('MAX(policy_version)')) return [[{ version: 1 }]];
       if (sql.includes('AS hasDocuments')) {
@@ -327,7 +331,7 @@ test('member revocation commits policy and rotation together and rolls back if r
     async verifyFolderPolicy({ context: storedContext }) {
       assert.equal(storedContext, context);
       events.push('verify');
-      return true;
+      return certificateInvalid ? { code: 'SIGNING_CERTIFICATE_INVALID' } : true;
     },
     queueFolderRotation: queueMysqlFolderRotation,
   };
@@ -338,6 +342,16 @@ test('member revocation commits policy and rotation together and rolls back if r
   assert.deepEqual(events, [...writes, 'commit', 'release']);
 
   events.length = 0;
+  assert.deepEqual(await repository.applyMemberChange({ ...input, ownerId: '8' }), { code: 'FORBIDDEN' });
+  assert.deepEqual(events, ['begin', 'rollback', 'release']);
+
+  events.length = 0;
+  certificateInvalid = true;
+  assert.deepEqual(await repository.applyMemberChange(input), { code: 'SIGNING_CERTIFICATE_INVALID' });
+  assert.deepEqual(events, ['begin', 'verify', 'rollback', 'release']);
+
+  events.length = 0;
+  certificateInvalid = false;
   failRotation = true;
   await assert.rejects(repository.applyMemberChange(input), /queue failed/);
   assert.deepEqual(events, [...writes, 'rollback', 'release']);

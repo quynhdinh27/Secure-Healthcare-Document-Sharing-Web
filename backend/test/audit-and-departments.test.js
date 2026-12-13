@@ -579,8 +579,8 @@ test('cleanup sweepers reschedule failing items with per-item backoff so healthy
 test('rotation repository uses FOR SHARE probe on commit uncertainty and supports Owner review lease renewal', async (t) => {
   const express = require('express');
   const { createHash, randomUUID } = require('node:crypto');
-  const { createMysqlRotationRepository } = require('../src/rotations/mysql-rotation-repository');
-  const { createRotationWorkRouter } = require('../src/rotations/rotation-router');
+  const { createMysqlRotationRepository } = require('../src/kmdm/rotations/mysql-rotation-repository');
+  const { createRotationWorkRouter } = require('../src/kmdm/rotations/rotation-router');
   const { createFakeMysql } = require('./helpers/fake-mysql');
 
   // 1. MysqlRotationRepository.isObjectKeyReferenced uses transactional FOR SHARE

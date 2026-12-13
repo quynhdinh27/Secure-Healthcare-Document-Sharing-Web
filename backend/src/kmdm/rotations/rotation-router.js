@@ -1,8 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
-const { sha256Hex } = require('../documents/document-manifest');
-const { createUploadBudget } = require('../upload-budget');
+const { sha256Hex } = require('../verification/document-manifest');
+const { createUploadBudget } = require('../../upload-budget');
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isUUID = (value) => typeof value === 'string' && UUID.test(value);

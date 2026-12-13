@@ -1,6 +1,9 @@
 const { randomUUID } = require('node:crypto');
-const { hasFolderPermission } = require('../folders/folder-router');
-const { verifyDocumentUpload } = require('./document-manifest');
+const { hasFolderPermission } = require('../kmdm/policy/folder-permissions');
+const { storeEnvelopes } = require('../kmdm/distribution/envelope-repository');
+const { resolveUploadRecipients } = require('../kmdm/distribution/recipient-resolver');
+const { isFolderReady, readFolderState } = require('../kmdm/policy/folder-crypto-state');
+const { verifyDocumentUpload } = require('../kmdm/verification/document-manifest');
 
 const PAGE_SIZE = 50;
 
@@ -39,26 +42,6 @@ function toDocument(row) {
 
 function toMysqlDateTime(date) {
   return date.toISOString().slice(0, -1).replace('T', ' ');
-}
-
-// Same rule as the folders module's cryptoState: no rotation job for the current
-// policy (null) or a COMPLETED job means ready; a deletion operation never is.
-async function readFolderState(executor, folderId) {
-  const [[row]] = await executor.execute(`
-    SELECT p.policyVersion,
-           (SELECT j.status FROM Folder_Rotation_Job AS j
-            WHERE j.folder_id = ? AND j.policy_version = p.policyVersion) AS rotationStatus,
-           EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS o WHERE o.folder_id = ?) AS deleting
-    FROM (SELECT MAX(policy_version) AS policyVersion FROM Folder_Policy WHERE folder_id = ?) AS p
-  `, [folderId, folderId, folderId]);
-  const policyVersion = Number(row?.policyVersion ?? 0);
-  return { policyVersion, ready: isFolderReady(row) };
-}
-
-function isFolderReady(row) {
-  const rotationStatus = row?.rotationStatus ?? null;
-  return Number(row?.policyVersion ?? 0) > 0 && Number(row?.deleting ?? 1) === 0
-    && (rotationStatus === null || rotationStatus === 'COMPLETED');
 }
 
 // Lock order for every write: Treatment_Folder, then Folder_Membership, then
@@ -116,17 +99,7 @@ async function issueUploadContext(connection, { userId, folderId, request, keyDi
     versionNumber = Number(latest.versionNumber) + 1;
     baseVersionId = request.baseVersionId;
   }
-  const [members] = await connection.execute(`
-    SELECT CAST(membership_id AS CHAR) AS membershipId, CAST(user_id AS CHAR) AS userId
-    FROM Folder_Membership WHERE folder_id = ? AND status = 'ACTIVE' ORDER BY user_id
-  `, [folderId]);
-  const recipients = [];
-  const missing = [];
-  for (const member of members) {
-    const key = await keyDirectory.getActiveEncryptionKey(connection, member.userId);
-    if (!key) missing.push(member.userId);
-    else recipients.push({ userId: member.userId, membershipId: member.membershipId, keyId: key.keyId, fingerprint: key.fingerprint, publicKeyJwk: key.publicKeyJwk });
-  }
+  const { recipients, missing } = await resolveUploadRecipients(connection, folderId, keyDirectory);
   if (missing.length) return { code: 'RECIPIENT_KEY_MISSING', userIds: missing };
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
   const context = {
@@ -215,12 +188,7 @@ async function publishVersion(connection, input, keyDirectory, resolvedFolderId)
     verified.nonce, Number(context.policyVersion), JSON.stringify({ manifest: input.manifest, signature: input.signature }),
     signer.keyId, userId,
   ]);
-  for (const envelope of verified.envelopes) {
-    await connection.execute(`
-      INSERT INTO DEK_Envelope (revision_id, recipient_user_id, recipient_membership_id, recipient_key_id, wrapped_dek)
-      VALUES (?, ?, ?, ?, ?)
-    `, [context.revisionId, envelope.userId, envelope.membershipId, envelope.keyId, envelope.wrappedDek]);
-  }
+  await storeEnvelopes(connection, context.revisionId, verified.envelopes);
   await connection.execute(
     'UPDATE Document SET current_version_id = ?, updated_at = UTC_TIMESTAMP(3) WHERE document_id = ?',
     [context.versionId, context.documentId],
