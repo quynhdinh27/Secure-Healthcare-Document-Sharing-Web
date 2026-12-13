@@ -2,13 +2,22 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
-const { hasFolderPermission } = require('../src/folders/folder-router');
+const { getFolderPermissions, hasFolderPermission } = require('../src/kmdm/policy/folder-permissions');
+
+const viewerPermissions = {
+  read: true, renameFolder: false, upload: false, updateDocument: false,
+  deleteDocument: false, deleteFolder: false, manageMembers: false,
+};
 
 test('folder roles allow only the appropriate actions for active members', () => {
   const editor = { role: 'EDITOR', status: 'ACTIVE' };
   assert.equal(hasFolderPermission(editor, 'upload'), true);
   assert.equal(hasFolderPermission(editor, 'updateDocument'), true);
   assert.equal(hasFolderPermission(editor, 'deleteDocument'), false);
+  assert.equal(getFolderPermissions(editor, true).upload, true);
+  assert.equal(getFolderPermissions(editor, false).upload, false);
+  assert.equal(getFolderPermissions(editor, true).manageMembers, false);
+  assert.equal(getFolderPermissions({ ...editor, role: 'OWNER' }, true).manageMembers, true);
   assert.equal(hasFolderPermission(editor, 'constructor'), false);
   assert.equal(hasFolderPermission({ role: 'OWNER', status: 'REVOKED' }, 'read'), false);
 });
@@ -56,7 +65,7 @@ test('folder endpoints use authenticated identity and expose only active members
 
   const folder = await fetch(base + '/api/v1/folders/A', { headers });
   assert.equal(folder.status, 200);
-  assert.deepEqual(await folder.json(), { folderId: 'A', role: 'VIEWER' });
+  assert.deepEqual(await folder.json(), { folderId: 'A', role: 'VIEWER', permissions: viewerPermissions });
   for (const id of ['B', 'C']) {
     assert.equal((await fetch(base + '/api/v1/folders/' + id, { headers })).status, 403);
   }
@@ -135,7 +144,7 @@ test('folder details and signed policy history use current folder membership', a
     const details = await fetch(folderUrl, { headers });
     assert.equal(details.status, 200);
     assert.equal(details.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await details.json(), { folderId: 'A', policyVersion: 2, role: 'VIEWER', cryptoState });
+    assert.deepEqual(await details.json(), { folderId: 'A', policyVersion: 2, role: 'VIEWER', cryptoState, permissions: viewerPermissions });
   }
   assert.equal((await fetch(folderUrl, { headers: { authorization: 'revoked' } })).status, 403);
 
@@ -209,8 +218,7 @@ test('folder deletion requires owner reauthentication and exposes cleanup progre
     mysqlPool: {
       async getConnection() { return connection; },
       async execute(sql, [id, userId]) {
-        if (sql.includes('FROM Folder_Deletion_Operation')) {
-          assert.match(sql, /requested_by = \?/);
+        if (sql.includes('requested_by = ?')) {
           return [id === operation?.operationId && userId === 'owner' ? [{ ...operation, folderId }] : []];
         }
         assert.match(sql, /m\.status = 'ACTIVE'/);

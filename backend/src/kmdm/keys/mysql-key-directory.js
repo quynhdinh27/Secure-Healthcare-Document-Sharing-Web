@@ -42,6 +42,16 @@ function createMysqlKeyDirectory() {
     return toKey(row);
   }
   return {
+    async findCertifiedSigningKey(executor, userId, keyId, { forUpdate = false } = {}) {
+      const [[row]] = await executor.execute(`
+        SELECT ${keyColumns}, k.certificate_pem AS certificatePem, k.certificate_status AS certificateStatus
+        FROM User_Key AS k
+        INNER JOIN \`User\` AS u ON u.user_id = k.user_id AND u.account_status = 'ACTIVE'
+        WHERE k.user_id = ? AND k.key_id = ? AND k.purpose = 'SIGNING' AND k.status = 'ACTIVE'
+        ${forUpdate ? 'FOR UPDATE' : 'FOR SHARE'}
+      `, [userId, keyId]);
+      return toKey(row);
+    },
     async lookupActiveSigningKey(executor, userId) {
       return (await findActiveKey(executor, userId, 'SIGNING'))?.publicKeyJwk ?? null;
     },

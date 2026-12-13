@@ -19,7 +19,10 @@ function verifySignature(publicJwk, payload, signature) {
   }
 }
 
-function createFolderPolicyVerifiers({ lookupActiveSigningKey, canReceiveFolderKeys }) {
+function createFolderPolicyVerifiers(
+  { lookupActiveSigningKey, canReceiveFolderKeys, findCertifiedSigningKey },
+  { requireSigningCertificate = false, signingCertificateAuthority } = {},
+) {
   return {
     async verifyInitialFolderPolicy({ connection, folder, ownerId, signedPolicy, policyVersion }) {
       const publicKey = await lookupActiveSigningKey(connection, ownerId);
@@ -35,10 +38,26 @@ function createFolderPolicyVerifiers({ lookupActiveSigningKey, canReceiveFolderK
         && await canReceiveFolderKeys(connection, ownerId) === true;
     },
 
-    async verifyFolderPolicy({ connection, ownerId, context, ownerSignature }) {
+    async verifyFolderPolicy({ connection, ownerId, context, ownerSignature, signingKeyId }) {
       if (context.ownerId !== String(ownerId)) return false;
-      const publicKey = await lookupActiveSigningKey(connection, ownerId);
-      if (!verifySignature(publicKey, { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context }, ownerSignature)) {
+      let publicKey;
+      if (requireSigningCertificate) {
+        if (!signingCertificateAuthority || typeof findCertifiedSigningKey !== 'function') {
+          return { code: 'SIGNING_CA_UNAVAILABLE' };
+        }
+        if (!signingKeyId) return { code: 'SIGNING_CERTIFICATE_REQUIRED' };
+        const key = await findCertifiedSigningKey(connection, ownerId, signingKeyId);
+        if (!key) return false;
+        if (!key.certificatePem) return { code: 'SIGNING_CERTIFICATE_REQUIRED' };
+        if (key.certificateStatus !== 'ACTIVE' || !signingCertificateAuthority.validate(key.certificatePem, key)) {
+          return { code: 'SIGNING_CERTIFICATE_INVALID' };
+        }
+        publicKey = key.publicKeyJwk;
+      } else {
+        publicKey = await lookupActiveSigningKey(connection, ownerId);
+      }
+      const payload = { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context, ...(signingKeyId ? { signingKeyId } : {}) };
+      if (!verifySignature(publicKey, payload, ownerSignature)) {
         return false;
       }
       if (context.action === 'ADD_MEMBER' && await canReceiveFolderKeys(connection, context.target.userId) !== true) {

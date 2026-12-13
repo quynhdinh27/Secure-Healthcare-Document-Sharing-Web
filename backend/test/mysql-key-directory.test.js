@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { createMysqlKeyDirectory, fingerprintPublicJwk, toPublicJwk } = require('../src/keys/mysql-key-directory');
+const { createMysqlKeyDirectory, fingerprintPublicJwk, toPublicJwk } = require('../src/kmdm/keys/mysql-key-directory');
 
 test('key directory returns only active keys for the requested purpose', async () => {
   const jwk = { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' };

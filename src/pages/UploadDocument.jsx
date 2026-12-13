@@ -36,8 +36,11 @@ export default function UploadDocument() {
   const [err, setErr] = useState('');
   const [fileError, setFileError] = useState('');
   const [busy, setBusy] = useState(false);
-  const writable = canWrite(folder.data?.role);
-  const device = useAsync(() => writable ? getDeviceAccess(user.id) : Promise.resolve(null), [user.id, writable]);
+  const writable = folder.data?.permissions?.updateDocument ?? canWrite(folder.data?.role);
+  const canUpload = folder.data?.permissions?.upload ?? (
+    writable && folder.data?.status === 'ACTIVE' && String(folder.data?.cryptoState).toUpperCase() === 'READY'
+  );
+  const device = useAsync(() => canUpload ? getDeviceAccess(user.id) : Promise.resolve(null), [user.id, canUpload]);
   const scopeKey = `${user?.id ?? ''}:${folderId}:${documentId ?? ''}`;
   const activeScopeRef = useRef(scopeKey);
   activeScopeRef.current = scopeKey;
@@ -185,7 +188,7 @@ export default function UploadDocument() {
             <Notice tone="warn" action={<Button to={folderPath}>Return to folder</Button>}>
               Only folder owners and editors can upload documents.
             </Notice>
-          ) : String(f.cryptoState).toUpperCase() !== 'READY' || f.status !== 'ACTIVE' ? (
+          ) : !canUpload ? (
             <Notice tone="warn" action={<Button to={folderPath}>Return to folder</Button>}>
               Uploads are paused for this folder.
             </Notice>

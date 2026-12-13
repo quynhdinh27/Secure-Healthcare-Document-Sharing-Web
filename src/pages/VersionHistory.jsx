@@ -109,7 +109,7 @@ export default function VersionHistory() {
               <Async state={vers}>
                 {(rows) => {
                   const rotating = String(f.cryptoState).toUpperCase() !== 'READY';
-                  const w = canWrite(f.role) && !rotating;
+                  const w = (f.permissions?.upload ?? canWrite(f.role)) && !rotating;
                   const currentId = d.currentVersionId ?? rows.find((v) => v.isCurrent)?.id;
                   return (
                     <>

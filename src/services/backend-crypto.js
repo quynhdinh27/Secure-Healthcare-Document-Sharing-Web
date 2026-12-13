@@ -1,5 +1,5 @@
-// Live backend WebCrypto adapter matching backend/src/folders/folder-policy-signatures.js,
-// backend/src/documents/document-manifest.js, and backend/src/rotations/rotation-router.js.
+// Live backend WebCrypto adapter matching backend/src/kmdm/policy/folder-policy-signatures.js,
+// backend/src/kmdm/verification/document-manifest.js, and backend/src/kmdm/rotations/rotation-router.js.
 import { base64url, bytes, canonicalBytes, fromBase64url } from '../crypto/encoding.js';
 import { decryptAesGcm, encryptAesGcm, generateDek } from '../crypto/primitives/aes-gcm.js';
 import { signRecord } from '../crypto/primitives/ecdsa.js';
@@ -76,8 +76,8 @@ export async function signBackendInitialFolderPolicy({ folder, ownerId, signer }
   return { payload, signature };
 }
 
-export async function signBackendPolicyContext({ context, signer }) {
-  const payload = { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context };
+export async function signBackendPolicyContext({ context, signer, signingKeyId }) {
+  const payload = { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context, ...(signingKeyId ? { signingKeyId } : {}) };
   return signCanonicalPayload(payload, signer.privateKey);
 }
 
@@ -158,6 +158,7 @@ export async function verifyRecipientSetAgainstSignedPolicy({
     : (policyResponse.signedPolicy ?? policyResponse);
 
   let policyMembers = null;
+  let signingKeyId;
   let signedObject = null;
   let signature = null;
   let expectedOwnerId = null;
@@ -181,7 +182,8 @@ export async function verifyRecipientSetAgainstSignedPolicy({
       throw new Error('Membership signed policy version mismatch.');
     }
     policyMembers = sp.context.proposedPolicy.members;
-    signedObject = { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context: sp.context };
+    signingKeyId = sp.signingKeyId;
+    signedObject = { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context: sp.context, ...(signingKeyId ? { signingKeyId } : {}) };
     signature = sp.ownerSignature;
     expectedOwnerId = String(sp.context.ownerId);
   } else {
@@ -192,7 +194,7 @@ export async function verifyRecipientSetAgainstSignedPolicy({
   const ownerKeys = Array.isArray(policyResponse.ownerSigningKeys)
     ? policyResponse.ownerSigningKeys
     : (policyResponse.ownerSigningKey ? [policyResponse.ownerSigningKey] : []);
-  const matchingOwnerKeys = ownerKeys.filter((k) => String(k?.userId) === expectedOwnerId && k?.publicKeyJwk);
+  const matchingOwnerKeys = ownerKeys.filter((k) => String(k?.userId) === expectedOwnerId && k?.publicKeyJwk && (!signingKeyId || k.keyId === signingKeyId));
   if (matchingOwnerKeys.length === 0) {
     throw new Error('Cannot verify folder policy signature: owner signing public key was not provided.');
   }

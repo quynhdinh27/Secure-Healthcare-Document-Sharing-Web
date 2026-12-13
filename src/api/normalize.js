@@ -97,6 +97,7 @@ export const nFolder = (f = {}) => {
     description: f.description,
     ownerName: pick(f, 'ownerName', 'owner.name', 'owner.fullName'),
     role: up(f.role),
+    permissions: f.permissions,
     policyVersion: f.policyVersion,
     updatedAt: pick(f, 'updatedAt', 'lastUpdatedAt'),
     status: up(f.status, 'ACTIVE'),

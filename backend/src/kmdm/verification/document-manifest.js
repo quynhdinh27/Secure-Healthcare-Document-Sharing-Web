@@ -77,7 +77,7 @@ function checkManifest(context, manifest) {
   return recipientsMatch ? { nonce } : mismatch;
 }
 
-// Same profile as src/folders/folder-policy-signatures.js (not exported there).
+// Same signature profile as the folder policy verifier.
 function verifyManifestSignature(publicJwk, manifest, signature) {
   if (publicJwk?.kty !== 'EC' || publicJwk.crv !== 'P-256' || publicJwk.d !== undefined
       || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {

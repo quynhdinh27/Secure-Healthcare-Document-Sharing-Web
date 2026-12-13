@@ -30,9 +30,10 @@ export const api = {
   createPolicyContext: (id, body) => r('POST', `/folders/${id}/policy-contexts`, { body }),
   addFolderMember: (id, body) => r('POST', `/folders/${id}/members`, { body }),
   changeFolderMemberRole: (id, mid, body) => r('PATCH', `/folders/${id}/members/${mid}`, { body }),
-  revokeFolderMember: (id, mid, { policyContextId, contextId, ownerSignature, signedPolicy }) => r('DELETE', `/folders/${id}/members/${mid}`, {
+  revokeFolderMember: (id, mid, { policyContextId, contextId, ownerSignature, signedPolicy, signingKeyId }) => r('DELETE', `/folders/${id}/members/${mid}`, {
     headers: {
       'X-Policy-Context-Id': policyContextId ?? contextId,
+      ...(signingKeyId ? { 'X-Signing-Key-Id': signingKeyId } : {}),
       'X-Policy-Signature': typeof ownerSignature === 'string' ? ownerSignature : b64json(signedPolicy),
     },
   }),

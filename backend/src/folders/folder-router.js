@@ -1,20 +1,6 @@
 const express = require('express');
 
-const rolesByAction = {
-  read: new Set(['OWNER', 'EDITOR', 'VIEWER']),
-  renameFolder: new Set(['OWNER', 'EDITOR']),
-  upload: new Set(['OWNER', 'EDITOR']),
-  updateDocument: new Set(['OWNER', 'EDITOR']),
-  deleteDocument: new Set(['OWNER']),
-  deleteFolder: new Set(['OWNER']),
-  manageMembers: new Set(['OWNER']),
-};
-
-function hasFolderPermission(membership, action) {
-  return membership?.status === 'ACTIVE'
-    && Object.hasOwn(rolesByAction, action)
-    && rolesByAction[action].has(membership.role);
-}
+const { getFolderPermissions, hasFolderPermission, rolesFor } = require('../kmdm/policy/folder-permissions');
 
 function createFolderRouter({
   authenticate, folderRepository, verifyInitialFolderPolicy, verifyFolderPolicy, queueFolderRotation,
@@ -86,7 +72,7 @@ function createFolderRouter({
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
     response.set('X-Max-Upload-Bytes', String(maxUploadBytes));
-    response.json({ ...entry.folder, role: entry.membership.role });
+    response.json({ ...entry.folder, role: entry.membership.role, permissions: getFolderPermissions(entry.membership, entry.readyForUpload) });
   });
 
   router.get('/:folderId/members', async function listFolderMembers(request, response) {
@@ -183,7 +169,7 @@ function createFolderRouter({
     const change = editsDescription
       ? { name: name?.trim(), description: description?.trim() || null }
       : name.trim();
-    const updated = await folderRepository[method](userId, folderId, change, [...rolesByAction.renameFolder]);
+    const updated = await folderRepository[method](userId, folderId, change, rolesFor('renameFolder'));
     if (!updated) {
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
@@ -240,7 +226,10 @@ function createFolderRouter({
       const isRevoke = action === 'REVOKE_MEMBER';
       const policyContextId = isRevoke ? request.get('X-Policy-Context-Id') : request.body?.policyContextId;
       const ownerSignature = isRevoke ? request.get('X-Policy-Signature') : request.body?.ownerSignature;
-      if (typeof policyContextId !== 'string' || !/^[a-f0-9-]{36}$/.test(policyContextId)
+      const signingKeyId = isRevoke ? request.get('X-Signing-Key-Id') : request.body?.signingKeyId;
+      if ((signingKeyId !== undefined
+            && (typeof signingKeyId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(signingKeyId)))
+          || typeof policyContextId !== 'string' || !/^[a-f0-9-]{36}$/.test(policyContextId)
           || typeof ownerSignature !== 'string' || !ownerSignature.trim()) {
         return response.status(400).json({ code: 'INVALID_POLICY_MUTATION_INPUT' });
       }
@@ -250,11 +239,14 @@ function createFolderRouter({
       }
       const result = await folderRepository.applyMemberChange({
         ownerId: request.user.id, folderId: request.params.folderId,
-        membershipId: request.params.membershipId, action, policyContextId, ownerSignature,
+        membershipId: request.params.membershipId, action, policyContextId, ownerSignature, signingKeyId,
         verifyFolderPolicy, queueFolderRotation,
       });
       if (result.code === 'FORBIDDEN') return response.status(403).json(result);
-      if (result.code === 'INVALID_SIGNATURE') return response.status(422).json(result);
+      if (result.code === 'SIGNING_CA_UNAVAILABLE') return response.status(503).json(result);
+      if (['INVALID_SIGNATURE', 'SIGNING_CERTIFICATE_REQUIRED', 'SIGNING_CERTIFICATE_INVALID'].includes(result.code)) {
+        return response.status(422).json(result);
+      }
       if (result.code) return response.status(409).json(result);
       const actionMap = {
         ADD_MEMBER: 'MEMBER_ADDED',

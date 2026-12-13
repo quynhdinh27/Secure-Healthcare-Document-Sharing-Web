@@ -6,7 +6,7 @@ const { Duplex } = require('node:stream');
 const { test } = require('node:test');
 const { CSRF_COOKIE_NAME, SESSION_COOKIE_NAME } = require('../src/auth/cookies');
 const { createMysqlFolderRepository } = require('../src/folders/mysql-folder-repository');
-const { createMysqlRotationRepository } = require('../src/rotations/mysql-rotation-repository');
+const { createMysqlRotationRepository } = require('../src/kmdm/rotations/mysql-rotation-repository');
 const { createApp } = require('../src/server');
 const { createFakeMysql } = require('./helpers/fake-mysql');
 

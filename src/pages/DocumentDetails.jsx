@@ -223,7 +223,7 @@ export default function DocumentDetails() {
               );
             }
 
-            const w = canWrite(f.role);
+            const w = f.permissions?.updateDocument ?? canWrite(f.role);
             const verificationResult = verification?.versionId === d.currentVersionId ? verification?.result : null;
             const mime = String(verificationResult?.metadata?.mimeType || d.mimeType || '').toLowerCase();
             const pdf = mime === 'application/pdf';

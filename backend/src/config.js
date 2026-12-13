@@ -46,6 +46,7 @@ function loadConfig(env = process.env) {
     nodeEnv,
     port: readInteger(env, 'PORT', 3000, 1, 65535),
     authMode,
+    signingCaPath: env.KMDM_CA_CERT_PATH ? path.resolve(backendDir, env.KMDM_CA_CERT_PATH) : null,
     sessionTtlMs: readInteger(env, 'SESSION_TTL_MS', 8 * 60 * 60 * 1000, 60_000, 7 * 24 * 60 * 60 * 1000),
     reauthTtlMs: readInteger(env, 'REAUTH_TTL_MS', 5 * 60 * 1000, 1_000, 60 * 60 * 1000),
     cookieSecure: readBoolean(env, 'COOKIE_SECURE', true),
