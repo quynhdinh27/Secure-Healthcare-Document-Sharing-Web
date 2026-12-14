@@ -1,0 +1,907 @@
+.publicpage :where(button:not(.demo-pill, .linkbtn), a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+}
+.publicpage :where(button:not(.demo-pill, .linkbtn), a):hover {
+  text-decoration: none;
+  color: var(--accent);
+}
+.publicpage summary {
+  cursor: pointer;
+}
+.publicpage figure {
+  margin: 0;
+}
+.publicpage b {
+  font-weight: 620;
+}
+.publicpage code {
+  font: 12px var(--font-mono);
+}
+.publicpage .text {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.publicpage .text small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.publicpage .mrow {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+.publicpage .mrow .text {
+  flex: 1;
+}
+.publicpage .mrow + .mrow {
+  border-top: 1px solid var(--rule);
+}
+.return-link {
+  gap: 8px;
+}
+.entry-card h1 {
+  line-height: 1.2;
+}
+.entry-card .login-help p {
+  font-size: 13px;
+  margin: 0;
+}
+.entry-card .login-help summary {
+  padding: 12px 0;
+  list-style: none;
+}
+.entry-card .login-help summary::-webkit-details-marker {
+  display: none;
+}
+.entry-card .login-help summary:hover {
+  text-decoration: underline;
+}
+.entry-card .field {
+  margin: 0;
+}
+.entry-card .access-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.signin .portal-demo-strip {
+  width: min(92%, 870px);
+  margin: 0 auto 22px;
+}
+
+/* Public portal */
+.publicpage {
+  --ink: #112947;
+  --accent: #115ed6;
+  --muted: #50647d;
+  --rule: #dce6f1;
+  color: var(--ink);
+  background: white;
+  font-weight: 470;
+}
+.publicpage .edge {
+  width: min(86%, 1240px);
+  margin-inline: auto;
+}
+.mast {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 53% 106% at 85% 66%, #c4dfff90, transparent 83%),
+    linear-gradient(140deg, #fff 6%, #f5faff 64%, #e3f0ff);
+  border-bottom: 1px solid var(--rule);
+}
+.mast::before,
+.signin::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(to right, #5d8fd61a 1px, transparent 1px), linear-gradient(#5d8fd61a 1px, transparent 1px);
+  background-size: 52px 52px;
+  background-position: 50% 50%;
+  mask-image: radial-gradient(ellipse 44% 77% at 78% 60%, black, transparent 93%);
+}
+.portalnav,
+.portalnav nav,
+.portalfoot,
+.hero-actions,
+.access-btn,
+.tour-btn,
+.tab-inside,
+.example-title {
+  display: flex;
+  align-items: center;
+}
+.portalnav,
+.portalfoot {
+  justify-content: space-between;
+}
+.portalnav {
+  height: 80px;
+  position: relative;
+  z-index: 1;
+}
+.portalnav nav {
+  gap: 36px;
+}
+.portalnav nav > *,
+.tour-btn {
+  font-size: 14px;
+  font-weight: 570;
+  min-height: 44px;
+  white-space: nowrap;
+}
+.support {
+  border: 1px solid #becfe4;
+  border-radius: 11px;
+  padding: 0 18px;
+  gap: 12px;
+  background: #ffffff85;
+}
+.support svg {
+  transform: rotate(135deg);
+}
+.support:hover {
+  background: white;
+  border-color: #86a9d3;
+}
+.portalnav .mk-logo {
+  width: 148px;
+}
+.brand-home:hover {
+  color: var(--ink);
+}
+.hero {
+  min-height: clamp(540px, 41.5vw, 630px);
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.12fr 1fr;
+  padding-block: 14px 49px;
+  gap: 1vw;
+}
+.intro {
+  z-index: 1;
+}
+.hero h1 {
+  font-size: clamp(48px, 5.42vw, 78px);
+  font-weight: 610;
+  letter-spacing: -0.057em;
+  line-height: 1.045;
+  text-wrap: nowrap;
+  margin: 0 0 25px;
+}
+.hero h1 span {
+  color: var(--accent);
+}
+.intro p {
+  color: #435d7a;
+  font-size: clamp(17px, 1.36vw, 20px);
+  line-height: 1.55;
+  letter-spacing: -0.014em;
+  max-width: 42ch;
+}
+.hero-actions {
+  margin-top: 35px;
+  gap: 28px;
+}
+.access-btn {
+  border-radius: 12px;
+  min-height: 52px;
+  gap: 23px;
+  padding: 0 25px;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 610;
+  letter-spacing: -0.01em;
+  background: linear-gradient(#216dea, #0d58cd);
+  color: white;
+  box-shadow:
+    inset 0 0 0 1px #1956bd88,
+    0 2px 3px #204c9b19,
+    0 7px 20px #2062b81a,
+    inset 0 2px #ffffff26;
+}
+.access-btn:hover {
+  background: #0e4cad;
+  color: white;
+  box-shadow: 0 7px 19px #2860bf31;
+}
+.access-btn svg {
+  transform: rotate(180deg);
+}
+.tour-btn {
+  gap: 9px;
+  font-weight: 600;
+}
+.tour-btn svg {
+  transform: rotate(-90deg);
+}
+.heroart {
+  display: grid;
+  place-items: center;
+  position: relative;
+  isolation: isolate;
+  justify-self: center;
+  width: min(100%, 39vw, 545px);
+  aspect-ratio: 1;
+}
+.heroart img {
+  width: 96%;
+  height: auto;
+  transform: rotate(-4deg);
+  filter: drop-shadow(-3px 30px 24px #2561b427);
+}
+.heroart::after {
+  position: absolute;
+  content: '';
+  z-index: -1;
+  width: 71%;
+  height: 4.5%;
+  background: #246ad047;
+  bottom: 3%;
+  border-radius: 50%;
+  filter: blur(15px);
+}
+.heroart::before,
+.signstage::before {
+  content: '';
+  position: absolute;
+  inset: -17%;
+  z-index: -1;
+  background: radial-gradient(
+    circle closest-side,
+    transparent calc(75% - 1px),
+    #719ed340 75%,
+    transparent calc(75% + 0.45px),
+    transparent calc(87% - 1px),
+    #749bce32 87%,
+    transparent calc(87% + 0.45px),
+    transparent calc(99% - 1px),
+    #749bce24 99%,
+    transparent calc(99% + 0.4px)
+  );
+}
+.tour,
+.questions > .edge {
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 8%;
+  align-items: start;
+}
+.tour {
+  padding: clamp(60px, 5.4vw, 86px) 0 90px;
+}
+.publicpage h2 {
+  font-size: clamp(30px, 2.8vw, 43px);
+  font-weight: 625;
+  line-height: 1.15;
+  letter-spacing: -0.05em;
+}
+.features {
+  margin-top: 27px;
+}
+.features button {
+  display: grid;
+  align-items: start;
+  justify-content: stretch;
+  grid-template-columns: 22px 1fr 20px;
+  gap: 14px;
+  padding: 21px 0;
+  text-align: left;
+  width: 100%;
+  font-size: 17px;
+  border-bottom: 1px solid var(--rule);
+}
+.features button:first-child {
+  border-top: 1px solid var(--rule);
+}
+.features button svg {
+  margin-top: 2px;
+}
+.features button[aria-pressed='true'] {
+  color: var(--accent);
+}
+.features button[aria-pressed='true'] svg:last-child {
+  transform: rotate(90deg);
+}
+.features button span span {
+  display: block;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 455;
+  padding-top: 9px;
+  line-height: 1.55;
+  max-width: 44ch;
+}
+.example {
+  border: 1px solid #dee7f3;
+  box-shadow:
+    0 5px 12px #264b8206,
+    0 20px 48px #224a880c;
+  border-radius: 21px;
+  background: white;
+  overflow: hidden;
+}
+.example-title {
+  padding: 24px 30px;
+  background: linear-gradient(120deg, #e4efff, #f4f8ff);
+  gap: 15px;
+  border-bottom: 1px solid var(--rule);
+}
+.example-title b {
+  font-size: 19px;
+  letter-spacing: -0.025em;
+}
+.example-title .text {
+  gap: 2px;
+}
+.example-title > svg {
+  margin-left: auto;
+  color: #546f90;
+}
+#samplepanel {
+  padding: 22px 30px 10px;
+  min-height: 267px;
+}
+#samplepanel .mrow {
+  padding: 14px 0;
+  min-height: 69px;
+}
+#samplepanel .mrow .text {
+  gap: 1px;
+}
+#samplepanel code {
+  color: var(--muted);
+}
+.panelname {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.questions {
+  background: #f5f8fc;
+  padding: 86px 0;
+  border-block: 1px solid var(--rule);
+}
+.qa-list details {
+  border-bottom: 1px solid #d5dfea;
+  padding: 2px 0;
+}
+.qa-list summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  color: var(--ink);
+  font-size: 17px;
+  min-height: 64px;
+  padding: 12px 0;
+  list-style: none;
+}
+.qa-list summary::-webkit-details-marker {
+  display: none;
+}
+.qa-list details[open] summary,
+.qa-list summary:hover {
+  color: var(--accent);
+}
+.qa-list details[open] summary svg {
+  transform: rotate(45deg);
+}
+.qa-list p {
+  font-size: 15px;
+  color: var(--muted);
+  margin: 0 0 23px;
+  line-height: 1.65;
+  max-width: 58ch;
+}
+.portalfoot {
+  min-height: 118px;
+}
+.portalfoot .tour-btn svg {
+  transform: rotate(90deg);
+}
+#tour:focus,
+#rights:focus {
+  outline: none;
+}
+/* The staff portal uses a physical folder tab as a frame for the form. */
+.signin {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 43%, white 5%, #f5faff 45%, #e1efff 115%);
+}
+.signin::before {
+  mask-image: radial-gradient(ellipse 62% 72% at 50% 56%, #000 27%, transparent 97%);
+  background-size: 48px 48px;
+}
+.signstage {
+  margin: auto;
+  width: min(458px, 92%);
+  position: relative;
+  padding-block: 32px 82px;
+  isolation: isolate;
+}
+.signstage::before {
+  width: 257%;
+  aspect-ratio: 1;
+  inset: auto;
+  top: 47%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(
+    circle closest-side,
+    transparent calc(59% - 1px),
+    #719ed330 59%,
+    transparent calc(59% + 0.4px),
+    transparent calc(70% - 1px),
+    #749bce28 70%,
+    transparent calc(70% + 0.4px),
+    transparent calc(83% - 1px),
+    #749bce20 83%,
+    transparent calc(83% + 0.4px),
+    transparent calc(98% - 1px),
+    #749bce22 98%,
+    transparent calc(98% + 0.4px)
+  );
+}
+.paper-login {
+  position: relative;
+  padding-top: 62px;
+  filter: drop-shadow(0 14px 34px #19467c14);
+}
+.tabbed-back {
+  position: absolute;
+  inset: 0 2px 6px;
+  border-radius: 20px;
+  background: linear-gradient(128deg, #276fea, #194fa8);
+  clip-path: polygon(
+    0 0,
+    33% 0,
+    34.5% 0.2%,
+    36% 1%,
+    40% 4%,
+    41.5% 4.8%,
+    43% 5%,
+    calc(100% - 16px) 5%,
+    calc(100% - 10px) calc(5% + 1px),
+    calc(100% - 5px) calc(5% + 4px),
+    calc(100% - 1px) calc(5% + 10px),
+    100% calc(5% + 16px),
+    100% 100%,
+    0 100%
+  );
+}
+.tabbed-back::before,
+.tabbed-back::after {
+  content: '';
+  position: absolute;
+  left: 3.5%;
+  right: 3.5%;
+  top: 51px;
+  bottom: 40px;
+  background: #c0dbff;
+  border-radius: 14px;
+  transform-origin: top right;
+  transform: rotate(1.8deg);
+}
+.tabbed-back::after {
+  background: #e2efff;
+  top: 48px;
+  transform: rotate(-1.1deg);
+}
+.tab-inside {
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  gap: 7px;
+  color: white;
+  font-weight: 600;
+  padding: 12px 0 0 23px;
+}
+.entry-card {
+  position: relative;
+  background: white;
+  padding: 40px 44px 29px;
+  border-radius: 20px;
+  box-shadow:
+    0 1px 3px #18487e12,
+    0 14px 26px #14416c06;
+  border: 1px solid #dce7f6;
+}
+.entry-card h1 {
+  font-size: 34px;
+  font-weight: 640;
+  letter-spacing: -0.047em;
+}
+.entry-card > p {
+  margin: 7px 0 29px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.entry-card label {
+  font-size: 14px;
+  color: #283b54;
+  margin: 19px 0 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.input-icon {
+  position: relative;
+}
+.input-icon > svg,
+.pass-eye {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #546c89;
+}
+.input-icon > svg {
+  left: 14px;
+  pointer-events: none;
+}
+.pass-eye {
+  right: 4px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+}
+.pass-eye:hover {
+  background: #e7f1ff;
+}
+.entry-card input {
+  height: 50px;
+  border: 1px solid #b8c8dd;
+  padding: 0 43px;
+  border-radius: 11px;
+  background: #fbfdff;
+  color: var(--ink);
+  font-size: 15px;
+}
+.entry-card input[type='password']:not(:placeholder-shown) {
+  letter-spacing: 0.085em;
+}
+.entry-card .access-btn {
+  width: 100%;
+  margin-top: 28px;
+  gap: 12px;
+  height: 50px;
+  min-height: 50px;
+}
+.login-help {
+  text-align: center;
+  margin: 12px auto 0;
+  color: #165ac2;
+  font-size: 13.5px;
+  min-height: 44px;
+  font-weight: 575;
+}
+@media (max-height: 810px) and (min-width: 760px) {
+  .signstage {
+    padding: 14px 0 40px;
+  }
+  .signin .portalnav {
+    height: 70px;
+  }
+  .entry-card {
+    padding: 29px 38px 19px;
+  }
+  .entry-card > p {
+    margin-bottom: 22px;
+  }
+  .entry-card .access-btn {
+    margin-top: 22px;
+  }
+  .entry-card h1 {
+    font-size: 32px;
+  }
+  .hero {
+    min-height: 500px;
+    padding-bottom: 24px;
+  }
+  .heroart {
+    max-width: 470px;
+  }
+  .tour {
+    padding-top: 52px;
+  }
+}
+@media (max-width: 1190px) {
+  .publicpage .edge {
+    width: 90%;
+  }
+  .hero-actions {
+    gap: 19px;
+  }
+  .heroart {
+    width: 100%;
+  }
+  .hero {
+    min-height: 500px;
+    padding-block: 24px 53px;
+  }
+  .features {
+    margin-top: 20px;
+  }
+  .tour,
+  .questions > .edge {
+    gap: 5%;
+  }
+  .hero .access-btn {
+    padding-inline: 20px;
+    gap: 13px;
+  }
+}
+@media (max-width: 930px) {
+  .portalnav nav {
+    gap: 24px;
+  }
+  .hero {
+    min-height: 440px;
+  }
+  .hero h1 {
+    font-size: 5.65vw;
+  }
+  .hero-actions {
+    flex-wrap: wrap;
+    gap: 13px;
+  }
+  .hero .access-btn {
+    font-size: 14px;
+    padding: 0 16px;
+    min-height: 46px;
+  }
+  .hero .tour-btn {
+    font-size: 13px;
+    gap: 5px;
+  }
+  .intro p {
+    font-size: 16px;
+  }
+  .example-title {
+    padding: 20px;
+  }
+  .example-title b {
+    font-size: 16px;
+  }
+  #samplepanel {
+    padding: 18px 20px 8px;
+  }
+}
+@media (max-width: 760px) {
+  .publicpage .edge {
+    width: min(90%, 580px);
+  }
+  .portalnav nav {
+    gap: 15px;
+  }
+  .portalnav {
+    height: 71px;
+  }
+  .portalnav .mk-logo {
+    width: 127px;
+  }
+  .portalnav nav > * {
+    font-size: 13px;
+  }
+  .portalnav a[href^='#'] {
+    display: none;
+  }
+  .support {
+    padding: 0 12px;
+    gap: 7px;
+  }
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 16px;
+    padding: 43px 0 32px;
+  }
+  .hero h1 {
+    font-size: clamp(36px, 10.4vw, 60px);
+    margin-bottom: 18px;
+  }
+  .intro p {
+    max-width: 42ch;
+    font-size: 16px;
+    text-wrap: pretty;
+  }
+  .hero-actions {
+    margin-top: 24px;
+    gap: 20px;
+  }
+  .heroart {
+    width: min(84%, 350px);
+    margin-top: 4px;
+  }
+  .heroart::before {
+    inset: -13%;
+  }
+  .mast::before {
+    mask-image: radial-gradient(ellipse 70% 55% at 50% 76%, #000, transparent 92%);
+  }
+  .mast {
+    background: linear-gradient(#fff, #f5faff 52%, #dcecff);
+  }
+  .tour,
+  .questions > .edge {
+    grid-template-columns: 1fr;
+    gap: 31px;
+  }
+  .questions,
+  .tour {
+    padding-block: 56px;
+  }
+  .publicpage h2 {
+    font-size: 29px;
+  }
+  .features button {
+    padding: 16px 0;
+    font-size: 16px;
+  }
+  .qa-list summary {
+    font-size: 16px;
+  }
+  .portalfoot {
+    min-height: 92px;
+  }
+  .signin .return-link {
+    display: none;
+  }
+  .signstage {
+    padding-block: 26px 55px;
+    width: min(440px, 90%);
+  }
+  .entry-card {
+    padding: 30px 27px 20px;
+  }
+  .entry-card h1 {
+    font-size: 30px;
+  }
+  .entry-card > p {
+    font-size: 14px;
+  }
+  .entry-card input {
+    font-size: 16px;
+  }
+  .tabbed-back {
+    clip-path: polygon(
+      0 0,
+      41% 0,
+      44% 1%,
+      51% 5%,
+      calc(100% - 16px) 5%,
+      calc(100% - 10px) calc(5% + 1px),
+      calc(100% - 5px) calc(5% + 4px),
+      calc(100% - 1px) calc(5% + 10px),
+      100% calc(5% + 16px),
+      100% 100%,
+      0 100%
+    );
+  }
+  .tab-inside {
+    padding-left: 18px;
+  }
+}
+@media (max-width: 480px) {
+  .signstage {
+    padding-block: 18px 44px;
+  }
+  .entry-card {
+    padding: 27px 22px 15px;
+  }
+  .entry-card input {
+    font-size: 16px;
+  }
+  .entry-card h1 {
+    font-size: 29px;
+  }
+  .entry-card > p {
+    margin: 6px 0 22px;
+  }
+  .entry-card .access-btn {
+    margin-top: 22px;
+  }
+  .tab-inside {
+    font-size: 12px;
+  }
+}
+@media (max-width: 380px) {
+  .hero-actions {
+    gap: 10px;
+  }
+  .hero .access-btn {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  .hero .tour-btn {
+    font-size: 13px;
+  }
+  .hero h1 {
+    font-size: 10.3vw;
+  }
+  .hero {
+    padding-top: 30px;
+  }
+  .intro p {
+    font-size: 15px;
+  }
+  .entry-card {
+    padding: 24px 17px 15px;
+  }
+  .input-icon input {
+    padding-left: 36px;
+    padding-right: 37px;
+    font-size: 14px;
+  }
+  .input-icon > svg {
+    left: 10px;
+  }
+  .pass-eye {
+    right: 0;
+  }
+  .entry-card > p {
+    font-size: 13px;
+  }
+}
+
+.short-cta {
+  display: none;
+}
+@media (max-width: 405px) {
+  .long-cta {
+    display: none;
+  }
+  .short-cta {
+    display: inline;
+  }
+  .hero-actions {
+    gap: 18px;
+  }
+  .heroart {
+    margin-top: 10px;
+  }
+}
+@media (max-width: 480px) and (max-height: 695px) {
+  .signin .portalnav {
+    height: 60px;
+  }
+  .signstage {
+    padding-block: 10px 18px;
+  }
+  .entry-card {
+    padding-top: 20px;
+    padding-bottom: 8px;
+  }
+  .entry-card > p {
+    margin-bottom: 17px;
+  }
+  .entry-card label {
+    margin-top: 13px;
+  }
+  .login-help {
+    margin-top: 7px;
+  }
+}
+
+.mast::before,
+.signin::before,
+.signstage::before,
+.heroart::before,
+.heroart::after {
+  pointer-events: none;
+}

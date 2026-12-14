@@ -1,13 +1,14 @@
 import { useRef, useState } from 'react';
-import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { USE_MOCK } from '../api/client';
-import { Button, Field, Notice } from '../components/ui';
+import { Field, Loading, Notice } from '../components/ui';
 import { Icon } from '../components/Icons';
-import { MedShareLogo } from '../components/MedShareLogo';
+import PortalHeader from '../components/PortalHeader';
+import { demoNames } from '../utils/demoNames';
 
-function safeRedirectTarget(from, isAdmin) {
-  const fallback = isAdmin ? '/admin/accounts' : '/dashboard';
+export function safeRedirectTarget(from, isAdmin) {
+  const fallback = isAdmin ? '/admin/accounts' : '/folders';
   if (typeof from !== 'string' || !from.startsWith('/') || from.startsWith('//') || /[\\\s]/.test(from)) {
     return fallback;
   }
@@ -18,24 +19,30 @@ function safeRedirectTarget(from, isAdmin) {
   } catch {
     return fallback;
   }
-  if (target.origin !== window.location.origin || pathname.startsWith('//')
-      || /^\/login\/?$/i.test(pathname) || (!isAdmin && /^\/admin(?:\/|$)/i.test(pathname))) {
+  if (
+    target.origin !== window.location.origin
+    || pathname.startsWith('//')
+    || pathname === '/'
+    || /^\/login\/?$/i.test(pathname)
+    || (!isAdmin && /^\/admin(?:\/|$)/i.test(pathname))
+    || (isAdmin && /^\/(?:home|folders|dashboard|history|members|account|his)(?:\/|$)/i.test(pathname))
+  ) {
     return fallback;
   }
   return target.pathname + target.search + target.hash;
 }
 
 const DEMO_USERS = [
-  { email: 'riley@hospital.org', label: 'Dr. Riley (Owner)' },
-  { email: 'alex@hospital.org', label: 'Dr. Alex (Staff)' },
-  { email: 'sam@hospital.org', label: 'Nurse Sam (Viewer)' },
-  { email: 'admin@hospital.org', label: 'Hospital Admin' },
+  { email: 'riley@hospital.org', label: demoNames.riley, dept: 'Cardiology · Owner' },
+  { email: 'alex@hospital.org', label: demoNames.alex, dept: 'Surgery · Editor' },
+  { email: 'sam@hospital.org', label: demoNames.sam, dept: 'Respiratory · Staff' },
+  { email: 'admin@hospital.org', label: demoNames.admin, dept: 'System Admin' },
 ];
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Login() {
-  const { user, login } = useAuth();
+  const { user, ready, login } = useAuth();
   const loc = useLocation();
   const emailRef = useRef(null);
   const pwRef = useRef(null);
@@ -47,8 +54,17 @@ export default function Login() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
+  if (!ready) {
+    return (
+      <div className="portal-loading">
+        <Loading label="Checking session…" />
+      </div>
+    );
+  }
+
   if (user) {
-    return <Navigate to={safeRedirectTarget(loc.state?.from, user.isAdmin)} replace />;
+    const fromParam = new URLSearchParams(loc.search).get('from');
+    return <Navigate to={safeRedirectTarget(loc.state?.from ?? fromParam, user.isAdmin)} replace />;
   }
 
   async function resetDemo() {
@@ -59,8 +75,8 @@ export default function Login() {
 
   function validateEmail(val) {
     const t = val.trim();
-    if (!t) return 'Enter your hospital email address.';
-    if (!EMAIL_RE.test(t)) return 'Enter a valid hospital email address.';
+    if (!t) return 'Enter your hospital email.';
+    if (!EMAIL_RE.test(t)) return 'Enter a valid hospital email.';
     return '';
   }
 
@@ -80,20 +96,24 @@ export default function Login() {
       return;
     }
 
+    const submittedEmail = email.trim();
+    const submittedPassword = password;
     setBusy(true);
     setErr('');
     try {
-      const signedInUser = await login(email.trim(), password);
+      const signedInUser = await login(submittedEmail, submittedPassword);
+      setPassword('');
       if (!signedInUser) {
-        setErr('Sign-in was interrupted by a session change. Please sign in again.');
+        setErr('Sign-in was interrupted. Please try again.');
       }
     } catch (x) {
-      if (x.status === 401 || x.code === 'INVALID_CREDENTIALS' || x.code === 'ACCOUNT_DISABLED') {
-        setErr('Email or password is incorrect, or this hospital account is disabled.');
+      setPassword('');
+      if (x.status === 401 || x.code === 'INVALID_CREDENTIALS' || x.code === 'ACCOUNT_DISABLED' || x.code === 'ACCOUNT_INACTIVE') {
+        setErr('Incorrect email or password, or account is disabled.');
       } else if (!x.status || x.status >= 500) {
-        setErr('Cannot reach the MedShare authentication server. Check your hospital network and try again.');
+        setErr('Unable to reach the hospital authentication service.');
       } else {
-        setErr(x.message || 'Sign-in failed. Refresh the page and try again.');
+        setErr(x.message || 'Sign-in failed. Please try again.');
       }
     } finally {
       setBusy(false);
@@ -101,52 +121,48 @@ export default function Login() {
   }
 
   return (
-    <div className="login">
-      <header className="login-topbar">
-        <div className="lp-wrap login-topbar__bar">
-          <Link to="/" className="lp-nav__brand" aria-label="MedShare overview">
-            <MedShareLogo size={36} tone="light" />
-          </Link>
-          <Link to="/" className="login-back-link">
-            <Icon name="arrow-left" size={15} />
-            <span>Back to overview</span>
-          </Link>
-        </div>
-      </header>
+    <main className="publicpage signin">
+      <PortalHeader login />
+      <div className="signstage">
+        <section className="paper-login" aria-labelledby="signin-title">
+          <div className="tabbed-back">
+            <div className="tab-inside"><Icon name="lock" size={17} /> Staff portal</div>
+          </div>
+          <form className="entry-card" onSubmit={submit} noValidate>
+            <h1 id="signin-title">Welcome back</h1>
+            <p>Sign in with your hospital account.</p>
 
-      <main className="login-main">
-        <div className="lp-wrap login-inner">
-          <form className="login-card" onSubmit={submit} noValidate>
-            <h1>Sign in to MedShare</h1>
-            <p className="sub">Use your hospital account to access MedShare.</p>
+            {loc.state?.notice && <Notice tone="ok">{loc.state.notice}</Notice>}
             {err && <Notice tone="danger">{err}</Notice>}
-            <Field
-              label="Hospital email"
-              htmlFor="email"
-              error={emailErr}
-              errorId="email-error"
-            >
-              <input
-                ref={emailRef}
-                id="email"
-                className="input"
-                type="email"
-                required
-                readOnly={busy}
-                autoComplete="username"
-                placeholder="name@hospital.org"
-                aria-invalid={emailErr ? 'true' : undefined}
-                aria-describedby={emailErr ? 'email-error' : undefined}
-                value={email}
-                onBlur={() => email.trim() && setEmailErr(validateEmail(email))}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (emailErr) setEmailErr('');
-                }}
-              />
+
+            <Field label="Hospital email" htmlFor="email" error={emailErr} errorId="email-error">
+              <div className="input-icon">
+                <Icon name="users" size={19} />
+                <input
+                  ref={emailRef}
+                  id="email"
+                  className="input"
+                  type="email"
+                  required
+                  autoFocus
+                  readOnly={busy}
+                  autoComplete="username"
+                  placeholder="name@hospital.org"
+                  aria-invalid={emailErr ? 'true' : undefined}
+                  aria-describedby={emailErr ? 'email-error' : undefined}
+                  value={email}
+                  onBlur={() => email.trim() && setEmailErr(validateEmail(email))}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (emailErr) setEmailErr('');
+                  }}
+                />
+              </div>
             </Field>
+
             <Field label="Password" htmlFor="pw" error={pwErr} errorId="pw-error">
-              <div className="input-wrap">
+              <div className="input-icon">
+                <Icon name="lock" size={19} />
                 <input
                   ref={pwRef}
                   id="pw"
@@ -166,7 +182,7 @@ export default function Login() {
                 />
                 <button
                   type="button"
-                  className="input-toggle"
+                  className="pass-eye"
                   aria-label={showPw ? 'Hide password' : 'Show password'}
                   onClick={() => setShowPw((s) => !s)}
                 >
@@ -174,54 +190,50 @@ export default function Login() {
                 </button>
               </div>
             </Field>
-            <Button variant="primary" block type="submit" disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign in'}
-            </Button>
-            <details className="login-help">
-              <summary>Need help signing in?</summary>
-              <p>Contact your Hospital Administrator for a password reset or help with an inactive account.</p>
-            </details>
-            {USE_MOCK && (
-              <div className="demo-box">
-                <b>Demo mock mode</b> — quick-fill an account (any password):
-                <div className="demo-pills">
-                  {DEMO_USERS.map((d) => (
-                    <button
-                      key={d.email}
-                      type="button"
-                      className="demo-pill"
-                      onClick={() => {
-                        setEmail(d.email);
-                        setPassword('demo-password');
-                        setEmailErr('');
-                        setPwErr('');
-                        setErr('');
-                      }}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="demo-reset">
-                  <button type="button" className="linkbtn" onClick={resetDemo}>
-                    Reset mock dataset
-                  </button>
-                </div>
-              </div>
-            )}
-          </form>
 
-          <picture className="login-showcase">
-            <source media="(min-width: 961px)" srcSet={`${import.meta.env.BASE_URL}images/login-vault-stage.jpg`} />
-            <img
-              src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="
-              alt=""
-              width="1199"
-              height="1312"
-            />
-          </picture>
-        </div>
-      </main>
-    </div>
+            <button className="access-btn" type="submit" disabled={busy}>
+              {busy ? 'Signing in…' : 'Sign in'}
+              <Icon name="arrow-left" size={21} />
+            </button>
+
+            <details className="login-help" id="account-help" open={loc.hash === '#account-help' || undefined}>
+              <summary>Need help signing in?</summary>
+              <p>Contact Hospital IT Support (Ext. 4100) to verify your account or reset your password.</p>
+            </details>
+          </form>
+        </section>
+      </div>
+
+      {USE_MOCK && (
+        <section className="portal-demo-strip" aria-label="Demo accounts">
+          <div className="portal-demo-strip__head">
+            <span className="portal-demo-strip__title">Demo environment quick-fill</span>
+            <button type="button" className="linkbtn linkbtn--compact" onClick={resetDemo}>
+              Reset demo data
+            </button>
+          </div>
+          <div className="demo-pills">
+            {DEMO_USERS.map((d) => (
+              <button
+                key={d.email}
+                type="button"
+                className={`demo-pill${email === d.email ? ' is-selected' : ''}`}
+                disabled={busy}
+                onClick={() => {
+                  setEmail(d.email);
+                  setPassword('demo-password');
+                  setEmailErr('');
+                  setPwErr('');
+                  setErr('');
+                }}
+              >
+                <strong>{d.label}</strong>
+                <span>{d.dept}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </main>
   );
 }

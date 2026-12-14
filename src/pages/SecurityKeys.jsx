@@ -5,11 +5,11 @@ import { USE_MOCK } from '../api/client';
 import { nDevice, nRotation } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
 import { securityReturn } from '../components/deviceAccess';
-import { Async, Button, Field, Modal, Notice, PageHeader, Progress, StatusBadge, Table } from '../components/ui';
+import { Async, Badge, Button, Field, Modal, Notice, PageHeader, Progress, StatusBadge, Table } from '../components/ui';
 import { Icon } from '../components/Icons';
 import { useReauth, useRouteGuard, useToast } from '../components/Providers';
 import { listActiveRotations } from '../services/rotation';
-import { keyOverview, purgeRetiredKeys, restoreKey, setupKeys } from '../services/vault';
+import { keyOverview, restoreKey, setupKeys } from '../services/vault';
 import { KEY_PURPOSE } from '../utils/constants';
 import { ellipsisId, fmtDate } from '../utils/format';
 import { useAsync } from '../utils/hooks';
@@ -18,17 +18,23 @@ const PURPOSE_TEXT = {
   ENC: 'RSA-OAEP-3072 · Unwraps document encryption keys on this device',
   SIGN: 'ECDSA P-256 · Signs document manifests and folder policies',
 };
-const DEVICE_KEY = 'medshare.deviceId';
+const canReport = (key) => ['ACTIVE', 'RETIRED'].includes(key?.status) && !key.revokedAt;
+const DEVICE_SESSION_ENDED = 'Your session ended during device revocation. Sign in again to continue.';
+const DEVICE_REVOKED = 'This browser was revoked and its session was closed. Sign in again to continue.';
+const COMPROMISE_REPORTED = 'The key was marked compromised and your sessions were closed. Sign in again to set up replacement keys.';
 
 export default function SecurityKeys() {
-  const { user, logout } = useAuth();
+  const { user, endSession } = useAuth();
   const { state } = useLocation();
   const returnTo = securityReturn(state);
+  const returnState = state?.hisHandoff && returnTo.split('?', 1)[0] === '/folders' ? { hisHandoff: state.hisHandoff } : undefined;
   const toast = useToast();
   const reauth = useReauth();
   const captureRoute = useRouteGuard();
   const [setup, setSetup] = useState(false);
   const [manage, setManage] = useState(null);
+  const [registering, setRegistering] = useState(false);
+  const [compromiseTarget, setCompromiseTarget] = useState(null);
   const [revokeTarget, setRevokeTarget] = useState(null);
   const [revoking, setRevoking] = useState(false);
   const [revokeError, setRevokeError] = useState('');
@@ -37,41 +43,10 @@ export default function SecurityKeys() {
 
   const keys = useAsync(() => keyOverview(user.id), [user.id]);
   const resumingSetup = [keys.data?.ENC, keys.data?.SIGN].filter((key) => key?.status === 'ACTIVE').length === 1;
-  const jobs = useAsync(async () => {
-    const list = (await listActiveRotations()).map(nRotation);
-    // The live list can be paginated or role-scoped, so it cannot establish that every job has finished.
-    if (USE_MOCK && !list.length) await purgeRetiredKeys(user.id).catch(() => {});
-    return list;
-  }, [user.id]);
+  const jobs = useAsync(async () => (await listActiveRotations()).map(nRotation), [user.id]);
   const pendingFolderCount = new Set(jobs.data?.map((job) => job.folderId)).size;
 
-  // Gracefully handle backends where optional /users/me/devices is not yet deployed (INT-08).
-  const devices = useAsync(async () => {
-    try {
-      const list = await api.listMyDevices();
-      return { supported: true, rows: list.map(nDevice) };
-    } catch (e) {
-      if (e.status === 404 || e.status === 501) return { supported: false, rows: [] };
-      throw e;
-    }
-  }, [user.id]);
-
-  async function registerDevice() {
-    const isActive = captureRoute();
-    if (!(await reauth(isActive)) || !isActive()) return;
-    try {
-      const ua = navigator.userAgent;
-      const d = await api.registerDevice({
-        name: `${/Edg/.test(ua) ? 'Edge' : /Chrome/.test(ua) ? 'Chrome' : /Firefox/.test(ua) ? 'Firefox' : 'Browser'} / ${navigator.platform || 'Workstation'}`,
-      }, { isActive });
-      if (!isActive()) return;
-      localStorage.setItem(DEVICE_KEY, d.deviceId ?? d.id);
-      toast('Device registered.');
-      devices.reload();
-    } catch (e) {
-      if (isActive()) toast(e.message, 'error');
-    }
-  }
+  const devices = useAsync(() => api.listDevices().then((rows) => rows.map(nDevice)), [user.id]);
 
   async function confirmRevokeDevice() {
     if (!revokeTarget || revoking) return;
@@ -79,10 +54,14 @@ export default function SecurityKeys() {
     setRevokeError('');
     setRevoking(true);
     try {
-      if (!(await reauth(isActive)) || !isActive()) return;
-      await api.revokeDevice(revokeTarget.id, { isActive });
+      if ((!USE_MOCK && !(await reauth(isActive))) || !isActive()) return;
+      const result = await api.revokeDevice(revokeTarget.id, { isActive, sessionEndedMessage: DEVICE_SESSION_ENDED });
       if (!isActive()) return;
-      toast('Device revoked.');
+      if (result?.currentSessionRevoked) {
+        endSession(DEVICE_REVOKED);
+        return;
+      }
+      toast('Device revoked. Its linked sessions were closed.');
       setRevokeTarget(null);
       devices.reload();
     } catch (e) {
@@ -117,14 +96,15 @@ export default function SecurityKeys() {
         {(k) => {
           const bothActive = k.ENC?.status === 'ACTIVE' && k.SIGN?.status === 'ACTIVE';
           const missingLocal = [k.ENC, k.SIGN].find((x) => x?.status === 'ACTIVE' && !x.onDevice);
-          const replaced = !k.ENC && !k.SIGN && k.history.some((h) => h.status === 'REVOKED');
+          const replaced = k.history.some((h) => ['REVOKED', 'COMPROMISED'].includes(h.status));
           return (
             <>
-              <div ref={nextActionRef}>
+              <section className="card access-card" ref={nextActionRef} aria-labelledby="browser-access">
+                <h2 id="browser-access">Access on this browser</h2>
                 {keys.loading ? (
                   <p className="muted-note" role="status">Checking device access…</p>
                 ) : bothActive && !missingLocal ? (
-                  <Notice tone="ok" action={<Button variant="primary" to={returnTo}>{returnTo === '/folders' ? 'Continue to treatment folders' : 'Return to your record'}</Button>}>
+                  <Notice tone="ok" action={<Button variant="primary" to={returnTo} state={returnState}>{returnState ? 'Continue HIS episode handoff' : returnTo === '/folders' ? 'Continue to treatment folders' : 'Return to your record'}</Button>}>
                     This device is ready to open and upload encrypted files.
                   </Notice>
                 ) : missingLocal ? (
@@ -139,7 +119,7 @@ export default function SecurityKeys() {
                         : 'Choose a recovery passphrase, then confirm with your hospital password.'}</p>
                   </Notice>
                 )}
-              </div>
+              </section>
               <section aria-labelledby="device-access">
                 <h2 id="device-access" className="section-title">Device access</h2>
                 <dl className="kv-list">
@@ -149,6 +129,7 @@ export default function SecurityKeys() {
                       <div className="kv" key={purpose}>
                         <dt>{purpose === 'ENC' ? 'Open files' : 'Sign changes'}</dt>
                         <dd>{key?.status === 'ACTIVE' ? key.onDevice ? 'Ready on this device' : 'Restore required' : 'Setup required'}
+                          {canReport(key) && <Button size="sm" variant="danger" aria-label={`Report key compromise for ${purpose === 'ENC' ? 'encryption' : 'signing'} key`} onClick={() => setCompromiseTarget(key)}>Report key compromise</Button>}
                           {key?.status === 'ACTIVE' && key.onDevice && <Button size="sm" onClick={() => setManage(key)}>Manage {purpose === 'ENC' ? 'encryption' : 'signing'} backup</Button>}
                         </dd>
                       </div>
@@ -157,7 +138,7 @@ export default function SecurityKeys() {
                 </dl>
                 <details className="technical">
                   <summary>Technical details</summary>
-                  <p>Private keys are stored in IndexedDB. Recovery backups are encrypted using a key derived with Argon2id.</p>
+                  <p>Private keys stay in this tab until you sign out, reload or close it. Recovery backups are encrypted using a key derived with Argon2id.</p>
                   {['ENC', 'SIGN'].map((purpose) => (
                     <div key={purpose} className="technical-entry">
                       <h3>{KEY_PURPOSE[purpose]}</h3>
@@ -186,6 +167,8 @@ export default function SecurityKeys() {
                         { key: 'createdAt', label: 'Created', wrap: true, secondary: true, render: (h) => fmtDate(h.createdAt) },
                         { key: 'status', label: 'Status', wrap: true, render: (h) => <StatusBadge status={h.status} /> },
                         { key: 'revokedAt', label: 'Ended', wrap: true, secondary: true, render: (h) => fmtDate(h.revokedAt) },
+                        { key: 'action', label: 'Action', wrap: true, render: (h) => canReport(h)
+                          ? <Button size="sm" variant="danger" onClick={() => setCompromiseTarget(h)}>Report key compromise</Button> : '—' },
                       ]} />
                     </>
                   )}
@@ -195,6 +178,23 @@ export default function SecurityKeys() {
           );
         }}
       </Async>
+
+      {keys.data?.history.some((key) => key.neededForRotation) && (
+        <section className="card gap-t-lg" aria-labelledby="rotation-source-keys">
+          <h2 className="gap-b-xs" id="rotation-source-keys">Rotation source keys</h2>
+          <p className="muted-note gap-b-md">These old encryption keys open source versions during a pending key update. MedShare removes temporary copies from this browser after the updates that need them finish.</p>
+          <ul className="kv-list">
+            {keys.data.history.filter((key) => key.neededForRotation).map((key) => (
+              <li className="kv" key={key.id}>
+                <span><span className="mono" title={key.id}>{ellipsisId(key.id)}</span> <StatusBadge status={key.status} /></span>
+                {key.onDevice ? <span>Ready for rotation</span> : (
+                  <Button size="sm" onClick={() => setManage(key)}>Restore source key</Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <Async state={jobs}>
         {(list) => list.length > 0 && (
@@ -225,37 +225,36 @@ export default function SecurityKeys() {
             <Icon name="laptop" size={18} />
             <span>Registered devices</span>
           </h2>
-          {devices.data?.supported && (
-            <Button onClick={registerDevice}>
+          {devices.data && (
+            <Button onClick={() => setRegistering(true)}>
               <Icon name="plus" size={15} />
-              <span>Register this device</span>
+              <span>{devices.data.some((d) => d.isCurrent) ? 'Rename this browser' : 'Register this browser'}</span>
             </Button>
           )}
         </div>
         <Async state={devices}>
-          {(d) => (!d.supported ? (
-            <Notice>Device registration is unavailable for this hospital. You can still set up this browser and open encrypted files.</Notice>
-          ) : (
+          {(rows) => (
             <Table
               caption="Registered devices"
               compact
-              rows={d.rows}
+              rows={rows}
               empty="No devices registered yet."
               columns={[
                 {
                   key: 'name',
                   label: 'Device',
-                  width: '42%',
+                  width: '37%',
                   wrap: true,
                   render: (item) => (
                     <>
-                      {item.id === localStorage.getItem(DEVICE_KEY) ? <><b>This device</b> · {item.name}</> : item.name}
+                      <strong>{item.name}</strong> {item.isCurrent && <Badge tone="ok">This browser</Badge>}
                       {item.lastActiveAt && <span className="tbl-subline tbl-mobile-only">Last active {fmtDate(item.lastActiveAt)}</span>}
                     </>
                   ),
                 },
-                { key: 'lastActiveAt', label: 'Last active', width: '24%', wrap: true, secondary: true, render: (item) => <span className="tabular">{fmtDate(item.lastActiveAt)}</span> },
-                { key: 'status', label: 'Status', width: '16%', wrap: true, render: (item) => <StatusBadge status={item.status} /> },
+                { key: 'lastActiveAt', label: 'Last active', width: '18%', wrap: true, secondary: true, render: (item) => <span className="tabular">{fmtDate(item.lastActiveAt)}</span> },
+                { key: 'createdAt', label: 'Registered', width: '15%', secondary: true, wrap: true, render: (item) => fmtDate(item.createdAt) },
+                { key: 'status', label: 'Status', width: '13%', wrap: true, render: (item) => <StatusBadge status={item.status} /> },
                 {
                   key: 'a',
                   label: 'Action',
@@ -267,16 +266,26 @@ export default function SecurityKeys() {
                 },
               ]}
             />
-          ))}
+          )}
         </Async>
       </section>
 
       {setup && <SetupKeys userId={user.id} resuming={resumingSetup} onClose={() => { setSetup(false); keys.reload(); }} onDone={() => { setSetup(false); completeDeviceStep(); }} />}
-      {manage && <ManageKey k={manage} onClose={() => setManage(null)} onChanged={completeDeviceStep} logout={logout} />}
+      {manage && <ManageKey k={manage} onClose={() => setManage(null)} onChanged={completeDeviceStep} />}
+      {registering && <RegisterBrowser
+        current={devices.data?.find((d) => d.isCurrent)}
+        onClose={() => setRegistering(false)}
+        onDone={() => { setRegistering(false); devices.reload(); toast('Browser registration saved.'); }}
+      />}
+      {compromiseTarget && <ReportCompromise
+        keyInfo={compromiseTarget}
+        onClose={() => setCompromiseTarget(null)}
+        onDone={() => endSession(COMPROMISE_REPORTED)}
+      />}
       {revokeTarget && (
         <Modal
           title="Revoke registered device?"
-          lead={`“${revokeTarget.name}” will be signed out immediately. Private keys already stored in that browser cannot be wiped remotely; report a key compromise if the device is lost.`}
+          lead={`All sessions linked to “${revokeTarget.name}” will close. If a private key on that device may be exposed, use Report key compromise to revoke the key.`}
           busy={revoking}
           onClose={() => setRevokeTarget(null)}
         >
@@ -302,7 +311,7 @@ function SetupKeys({ userId, resuming, onClose, onDone }) {
   const [showPass, setShowPass] = useState(false);
   const [step, setStep] = useState('');
   const [err, setErr] = useState('');
-  const canSubmit = resuming ? !!pass : pass.length >= 12 && pass === again;
+  const canSubmit = resuming ? !!pass : pass.trim().length >= 16 && pass.length <= 256 && pass === again;
 
   async function go(e) {
     e.preventDefault();
@@ -334,7 +343,7 @@ function SetupKeys({ userId, resuming, onClose, onDone }) {
       onClose={onClose}
     >
       <form onSubmit={go}>
-        <Field label="Recovery passphrase" htmlFor="sp" help={resuming ? undefined : 'Use at least 12 characters. This is separate from your hospital password. Save it securely, because MedShare cannot reset it.'}>
+        <Field label="Recovery passphrase" htmlFor="sp" help={resuming ? undefined : 'Use 16–256 characters. This is separate from your hospital password. Save it securely, because MedShare cannot reset it.'}>
           <div className="input-wrap">
             <input
               id="sp"
@@ -370,7 +379,95 @@ function SetupKeys({ userId, resuming, onClose, onDone }) {
   );
 }
 
-function ManageKey({ k, onClose, onChanged, logout }) {
+function RegisterBrowser({ current, onClose, onDone }) {
+  const captureRoute = useRouteGuard();
+  const [name, setName] = useState(current?.name ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function register(event) {
+    event.preventDefault();
+    if (busy || !name.trim()) return;
+    const isActive = captureRoute();
+    setBusy(true);
+    setError('');
+    try {
+      await api.registerDevice({ name: name.trim() }, { isActive });
+      if (isActive()) onDone();
+    } catch (e) {
+      if (isActive()) setError(e.message);
+    } finally {
+      if (isActive()) setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={current ? 'Rename this browser' : 'Register this browser'}
+      lead="Use a name you’ll recognize when reviewing your hospital sessions." busy={busy} onClose={onClose}>
+      <form onSubmit={register}>
+        <Field label="Browser name" htmlFor="browser-name">
+          <input id="browser-name" className="input" autoFocus required maxLength={120} readOnly={busy}
+            value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Cardiology workstation" />
+        </Field>
+        {error && <Notice tone="danger">{error}</Notice>}
+        <div className="form-actions">
+          <Button onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="primary" type="submit" disabled={busy || !name.trim()}>{busy ? 'Saving…' : 'Save browser'}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ReportCompromise({ keyInfo, onClose, onDone }) {
+  const reauth = useReauth();
+  const captureRoute = useRouteGuard();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function report() {
+    if (busy) return;
+    const isActive = captureRoute();
+    setBusy(true);
+    setError('');
+    try {
+      if (!(await reauth(isActive)) || !isActive()) return;
+      const result = await api.reportKeyCompromise(keyInfo.id, undefined, { isActive });
+      if (isActive()) onDone(result);
+    } catch (e) {
+      if (isActive()) setError(e.message);
+    } finally {
+      if (isActive()) setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Report key compromise"
+      lead="Reporting exposure revokes the key and closes your active hospital sessions." busy={busy} onClose={onClose}>
+      <dl className="kv-list">
+        <div className="kv"><dt>Key type</dt><dd>{KEY_PURPOSE[keyInfo.purpose]}</dd></div>
+        <div className="kv"><dt>SHA-256 fingerprint</dt><dd className="mono">{keyInfo.fingerprint ?? 'Unavailable'}</dd></div>
+      </dl>
+      <p className="muted-note gap-t-md">{keyInfo.purpose === 'ENC'
+        ? 'Affected folders will pause access while their care teams re-encrypt the stored versions.'
+        : 'New signatures with this key will be blocked. Existing signatures remain available for verification.'}</p>
+      {keyInfo.purpose === 'ENC' && (
+        <Notice tone="warn">
+          If you are the only folder member, keep the recovery passphrase for this key. After signing back in and setting up a replacement key,
+          restore the old key in Security &amp; keys if this browser lacks it. MedShare uses that temporary copy to decrypt source versions for rotation
+          and removes it after the updates that need it finish. Without the old key or its recoverable backup, those versions may be unreadable.
+        </Notice>
+      )}
+      {error && <Notice tone="danger">{error}</Notice>}
+      <div className="form-actions">
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="danger solid" disabled={busy} onClick={report}>{busy ? 'Reporting…' : 'Confirm compromise'}</Button>
+      </div>
+    </Modal>
+  );
+}
+
+function ManageKey({ k, onClose, onChanged }) {
   const { user } = useAuth();
   const toast = useToast();
   const reauth = useReauth();
@@ -378,43 +475,34 @@ function ManageKey({ k, onClose, onChanged, logout }) {
   const [pass, setPass] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
+  const sourceOnly = k.neededForRotation && k.status !== 'ACTIVE';
 
-  const run = (name, fn, ok, close = true) => async () => {
+  async function restore() {
+    if (busy || !pass) return;
     const isActive = captureRoute();
-    if (busy) return;
-    setBusy(name);
+    setBusy('restore');
     setError('');
     try {
       if (!(await reauth(isActive)) || !isActive()) return;
-      await fn(isActive);
+      await restoreKey(user.id, k, pass, isActive);
       if (!isActive()) return;
-      toast(ok);
+      toast(sourceOnly ? 'Source key restored for pending rotation.' : 'Private key restored on this device.');
       onChanged();
-      if (close) onClose();
+      onClose();
     } catch (e) {
-      if (isActive()) setError(name === 'compromise' && e?.status === 404
-        ? 'Key compromise reporting is unavailable for this hospital.'
-        : e?.message || (name === 'compromise' ? 'Couldn’t revoke this key. Try again.' : 'Couldn’t restore this key. Try again.'));
+      if (isActive()) setError(e.message);
     } finally {
       if (isActive()) setBusy('');
     }
-  };
-
-  const restore = run('restore', (isActive) => restoreKey(user.id, k, pass, isActive), 'Private key restored on this device.');
-  const compromise = run('compromise', async (isActive) => {
-    await api.reportKeyCompromise(k.id, { reason: 'USER_REPORTED' }, { isActive });
-    if (isActive()) {
-      toast('Key compromise reported. Sign in again to generate new keys.');
-      await logout();
-    }
-  }, 'Key compromise reported. Sign in again to generate new keys.', false);
+  }
 
   return (
     <Modal
-      title={`${k.onDevice ? 'Manage backup' : 'Restore access'} · ${KEY_PURPOSE[k.purpose]}`}
-      lead="Use the recovery passphrase you saved during setup. Next, you’ll confirm your hospital account password."
+      title={sourceOnly ? 'Restore rotation source key' : `${k.onDevice ? 'Manage backup' : 'Restore access'} · ${KEY_PURPOSE[k.purpose]}`}
+      lead={sourceOnly
+        ? 'Enter the recovery passphrase for this old key, then confirm your hospital password. This copy is available to rotation only.'
+        : 'Use the recovery passphrase you saved during setup. Next, you’ll confirm your hospital account password.'}
       busy={!!busy}
       onClose={onClose}
     >
@@ -444,29 +532,6 @@ function ManageKey({ k, onClose, onChanged, logout }) {
         <span>{busy === 'restore' ? 'Decrypting backup…' : 'Restore key on this device'}</span>
       </Button>
 
-      <div className="divider" />
-      <h3 className="gap-b-xs">Suspect key exposure?</h3>
-      {USE_MOCK ? (
-        <>
-          <p className="muted-note gap-b-sm">
-            Reporting a compromise revokes this key, ends active sessions, and queues re-encryption for affected folders.
-          </p>
-          {confirm ? (
-            <Button variant="danger solid" disabled={!!busy} onClick={compromise}>
-              {busy === 'compromise' ? 'Reporting…' : 'Yes, report key compromised'}
-            </Button>
-          ) : (
-            <Button variant="danger" onClick={() => setConfirm(true)}>
-              <Icon name="shield-alert" size={15} />
-              <span>Report key compromise</span>
-            </Button>
-          )}
-        </>
-      ) : (
-        <p className="muted-note">
-          Self-service key compromise reporting is pending backend rollout. If you suspect device loss or key exposure, contact your Hospital Administrator immediately to disable your account and revoke active sessions.
-        </p>
-      )}
       {error && <Notice tone="danger">{error}</Notice>}
       <div className="form-actions form-actions--tight">
         <Button disabled={!!busy} onClick={onClose}>Close</Button>

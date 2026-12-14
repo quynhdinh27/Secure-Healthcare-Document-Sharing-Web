@@ -2,7 +2,7 @@ import { base64url, canonicalBytes, fromBase64url, requiredStrings } from '../en
 import { decryptChallenge, generateEncryptionPair, importEncryptionKey } from '../primitives/rsa-oaep.js'
 import { generateSigningPair, importSigningKey, signRecord, verifyRecord } from '../primitives/ecdsa.js'
 import { hashBytes, sha256 } from '../primitives/sha256.js'
-import { decryptBackup, encryptBackup } from './backup.js'
+import { decryptBackup, encryptBackup, PASSPHRASE_BACKUP } from './backup.js'
 
 function keyProfile(purpose) {
   if (purpose === 'ENC') return { generate: generateEncryptionPair, import: importEncryptionKey }
@@ -43,13 +43,13 @@ export async function answerKeyChallenge(enrollment, { keyId, challenge }) {
   }
 }
 
-export async function finalizeLocalKey(enrollment, { keyId, passphrase, deriveArgon2id }) {
+export async function finalizeLocalKey(enrollment, { keyId, passphrase, deriveArgon2id, format }) {
   const { registration, pair } = enrollment
   const { userId, purpose, publicKeyFingerprint } = registration
   const binding = { userId, keyId, purpose, publicKeyFingerprint }
   const raw = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey))
   try {
-    const backup = await encryptBackup(raw, { binding, passphrase, deriveArgon2id })
+    const backup = await encryptBackup(raw, { binding, passphrase, deriveArgon2id, format })
     const privateKey = await keyProfile(purpose).import('pkcs8', raw, true)
     return { binding, privateKey, backup }
   } finally {
@@ -57,7 +57,7 @@ export async function finalizeLocalKey(enrollment, { keyId, passphrase, deriveAr
   }
 }
 
-export async function restorePrivateKey({ backup, binding, publicKey, passphrase, deriveArgon2id }) {
+async function openVerifiedKey({ backup, binding, publicKey, passphrase, deriveArgon2id }, newPassphrase) {
   const profile = keyProfile(binding.purpose)
   const spki = fromBase64url(publicKey)
   if (await hashBytes(spki) !== binding.publicKeyFingerprint) throw new Error('Public key fingerprint mismatch')
@@ -75,8 +75,25 @@ export async function restorePrivateKey({ backup, binding, publicKey, passphrase
       const result = await decryptChallenge(privateKey, encrypted, label)
       if (base64url(result) !== base64url(check)) throw new Error('Private key does not match registered public key')
     }
-    return privateKey
+    if (!newPassphrase) return { privateKey }
+    // Rewrap only the verified PKCS#8 bytes, never export a stored CryptoKey.
+    const nextBackup = await encryptBackup(raw, {
+      binding, passphrase: newPassphrase, deriveArgon2id, format: PASSPHRASE_BACKUP
+    })
+    return { privateKey, backup: nextBackup }
   } finally {
     raw.fill(0)
   }
+}
+
+export async function restorePrivateKey(input) {
+  return (await openVerifiedKey(input)).privateKey
+}
+
+export async function reprotectPrivateKey(input, newPassphrase) {
+  if (!newPassphrase) throw new TypeError('A new recovery passphrase is required')
+  const result = await openVerifiedKey(input, newPassphrase)
+  // Round-trip the replacement before allowing the only server copy to change.
+  await restorePrivateKey({ ...input, backup: result.backup, passphrase: newPassphrase })
+  return result
 }

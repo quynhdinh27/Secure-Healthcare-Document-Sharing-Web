@@ -1,3 +1,4 @@
+const { rolePredicateSql } = require('../kmdm/access-policy');
 function parseJson(value) {
   if (value == null) return null;
   if (typeof value !== 'string') return value;
@@ -57,19 +58,48 @@ function createMysqlAuditRepository(pool) {
     },
 
     async query({
-      actorId = null, folderId = null, ownerUserId = null, actionPrefixes = null, limit = 100, before = null,
+      actorId = null,
+      folderId = null,
+      ownerUserId = null,
+      activeMemberUserId = null,
+      adminRedacted = false,
+      actionPrefixes = null,
+      actionTypes = null,
+      limit = 100,
+      before = null,
     } = {}) {
       const joins = ['LEFT JOIN `User` AS u ON u.user_id = a.actor_id'];
       const conditions = [];
       const params = [];
 
-      // Atomic Owner membership enforcement in the same query when reading folder audit logs.
-      if (folderId != null && ownerUserId != null) {
-        joins.push(`
-          INNER JOIN Folder_Membership AS fm
-            ON fm.folder_id = a.folder_id AND fm.user_id = ? AND fm.role = 'OWNER' AND fm.status = 'ACTIVE'
-        `);
-        params.push(ownerUserId);
+      let folderNameExpr = 'NULL AS folderName';
+      let documentNameExpr = 'NULL AS documentName';
+
+      if (!adminRedacted) {
+        joins.push('LEFT JOIN Treatment_Folder AS tf ON tf.folder_id = a.folder_id');
+        joins.push('LEFT JOIN Document AS doc ON doc.document_id = a.document_id');
+        if (folderId != null && ownerUserId != null) {
+          // Atomic Owner membership enforcement in the same query when reading folder audit logs.
+          joins.push(`
+            INNER JOIN Folder_Membership AS fm
+              ON fm.folder_id = a.folder_id AND fm.user_id = ? AND fm.role ${rolePredicateSql('viewFolderActivity')} AND fm.status = 'ACTIVE'
+          `);
+          params.push(ownerUserId);
+          folderNameExpr = 'tf.folder_name AS folderName';
+          documentNameExpr = 'doc.document_name AS documentName';
+        } else if (activeMemberUserId != null) {
+          // Resolve clinical labels ONLY when the caller still holds an ACTIVE membership in the folder.
+          joins.push(`
+            LEFT JOIN Folder_Membership AS active_fm
+              ON active_fm.folder_id = a.folder_id AND active_fm.user_id = ? AND active_fm.status = 'ACTIVE'
+          `);
+          params.push(activeMemberUserId);
+          folderNameExpr = 'CASE WHEN active_fm.membership_id IS NOT NULL THEN tf.folder_name ELSE NULL END AS folderName';
+          documentNameExpr = 'CASE WHEN active_fm.membership_id IS NOT NULL THEN doc.document_name ELSE NULL END AS documentName';
+        } else {
+          folderNameExpr = 'tf.folder_name AS folderName';
+          documentNameExpr = 'doc.document_name AS documentName';
+        }
       }
       if (actorId != null) {
         conditions.push('a.actor_id = ?');
@@ -83,6 +113,12 @@ function createMysqlAuditRepository(pool) {
         conditions.push(`(${actionPrefixes.map(() => 'a.action_type LIKE ?').join(' OR ')})`);
         for (const prefix of actionPrefixes) {
           params.push(`${prefix}%`);
+        }
+      }
+      if (Array.isArray(actionTypes) && actionTypes.length > 0) {
+        conditions.push(`a.action_type IN (${actionTypes.map(() => '?').join(', ')})`);
+        for (const type of actionTypes) {
+          params.push(type);
         }
       }
       if (before?.createdAt && before?.logId) {
@@ -101,7 +137,9 @@ function createMysqlAuditRepository(pool) {
            a.target_type AS targetType,
            a.target_id AS targetId,
            a.folder_id AS folderId,
+           ${folderNameExpr},
            a.document_id AS documentId,
+           ${documentNameExpr},
            a.version_id AS versionId,
            a.result,
            a.details,
@@ -121,7 +159,9 @@ function createMysqlAuditRepository(pool) {
         targetType: row.targetType,
         targetId: row.targetId ?? null,
         folderId: row.folderId ?? null,
+        folderName: adminRedacted ? null : (row.folderName ?? null),
         documentId: row.documentId ?? null,
+        documentName: adminRedacted ? null : (row.documentName ?? null),
         versionId: row.versionId ?? null,
         result: row.result,
         details: parseJson(row.details),

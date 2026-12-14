@@ -61,7 +61,7 @@ export default function AdminActivity() {
   const accessDenied = state.error?.status === 403;
   return (
     <>
-      <PageHeader title="Admin activity" sub="Audit trail of hospital account provisioning, profile changes, and status transitions." />
+      <PageHeader title="Admin activity" sub="Audit trail of hospital account provisioning, profile changes, password resets, and account status." />
       {state.loading ? (
         <Loading label="Loading administrative activity…" />
       ) : accessDenied ? null : state.error ? (
@@ -74,10 +74,11 @@ export default function AdminActivity() {
             rows={state.rows}
             empty="No administrative account events recorded yet."
             columns={[
-              { key: 'label', label: 'Event', width: '26%', wrap: true },
+              { key: 'label', label: 'Event', width: '23%', wrap: true },
+              { key: 'actor', label: 'Administrator', width: '18%', wrap: true },
               { key: 'staffId', label: 'Target ID', width: '14%', render: (r) => <span className="mono">{r.staffId || '—'}</span> },
               { key: 'at', label: 'Date & time', width: '22%', render: (r) => <span className="tabular">{fmtDateTime(r.at)}</span> },
-              { key: 'detail', label: 'Details', width: '24%', wrap: true, render: (r) => r.detail || '—' },
+              { key: 'detail', label: 'Details', width: '14%', wrap: true, render: (r) => r.detail || (r.item !== r.staffId ? r.item : undefined) || '—' },
               { key: 'result', label: 'Result', width: '14%', render: (r) => <StatusBadge status={r.result} /> },
             ]}
           />

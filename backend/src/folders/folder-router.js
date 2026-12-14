@@ -1,10 +1,10 @@
 const express = require('express');
 
-const { getFolderPermissions, hasFolderPermission, rolesFor } = require('../kmdm/policy/folder-permissions');
+const { rolesForAction, hasFolderPermission, presentFolder } = require('../kmdm/access-policy');
 
 function createFolderRouter({
   authenticate, folderRepository, verifyInitialFolderPolicy, verifyFolderPolicy, queueFolderRotation,
-  verifyFolderDeletionReauth, auditService = null, onFolderDeletionQueued = null, listOwnerSigningKeys = null,
+  verifyFolderDeletionReauth, auditService = null, clinicalRepository = null, onFolderDeletionQueued = null, listOwnerSigningKeys = null,
   maxUploadBytes = 25 * 1024 * 1024,
 } = {}) {
   const router = express.Router();
@@ -24,19 +24,21 @@ function createFolderRouter({
   });
 
   router.get('/', async function listFolders(request, response) {
+    response.set('Cache-Control', 'no-store');
     const entries = await folderRepository.listForUser(request.user.id);
     const folders = entries
       .filter(({ membership }) => hasFolderPermission(membership, 'read'))
-      .map(({ folder, membership }) => ({ ...folder, role: membership.role }));
+      .map((entry) => presentFolder(entry, request.query.include === 'capabilities'));
     response.json({ folders });
   });
 
   router.post('/', express.json(), async function createFolder(request, response) {
-    const { folderId, name, patientRef, treatmentReference, signedPolicy } = request.body ?? {};
+    const { folderId, name, patientRef, treatmentReference, description, signedPolicy } = request.body ?? {};
     const metadata = [name, patientRef, treatmentReference];
     if (typeof folderId !== 'string'
         || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(folderId)
         || !metadata.every((value) => typeof value === 'string' && value.trim() && value.trim().length <= 255)
+        || (description != null && (typeof description !== 'string' || Array.from(description).length > 1000))
         || !signedPolicy || typeof signedPolicy !== 'object' || Array.isArray(signedPolicy)) {
       return response.status(400).json({ code: 'INVALID_FOLDER_INPUT' });
     }
@@ -47,6 +49,7 @@ function createFolderRouter({
     const result = await folderRepository.createForOwner({
       folder: { folderId, name: name.trim(), patientRef: patientRef.trim(), treatmentReference: treatmentReference.trim() },
       ownerId: request.user.id,
+      description: description?.trim() || null,
       signedPolicy,
       verifyInitialFolderPolicy,
     });
@@ -72,8 +75,24 @@ function createFolderRouter({
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
     response.set('X-Max-Upload-Bytes', String(maxUploadBytes));
-    response.json({ ...entry.folder, role: entry.membership.role, permissions: getFolderPermissions(entry.membership, entry.readyForUpload) });
+    response.json(presentFolder(entry, request.query.include === 'capabilities', true));
   });
+
+  function getKeySessions(current) {
+    return async (request, response) => {
+      response.set('Cache-Control', 'no-store');
+      if (typeof folderRepository.listKeySessionsForUser !== 'function') {
+        return response.status(503).json({ code: 'FOLDER_SERVICE_UNAVAILABLE' });
+      }
+      const sessions = await folderRepository.listKeySessionsForUser(
+        request.user.id, request.params.folderId, { current },
+      );
+      if (!sessions) return response.status(403).json({ code: 'FORBIDDEN' });
+      return response.json(current ? sessions[0] : { keySessions: sessions });
+    };
+  }
+  router.get('/:folderId/key-sessions/current', getKeySessions(true));
+  router.get('/:folderId/key-sessions', getKeySessions(false));
 
   router.get('/:folderId/members', async function listFolderMembers(request, response) {
     if (typeof folderRepository.listMembersForUser !== 'function') {
@@ -169,7 +188,7 @@ function createFolderRouter({
     const change = editsDescription
       ? { name: name?.trim(), description: description?.trim() || null }
       : name.trim();
-    const updated = await folderRepository[method](userId, folderId, change, rolesFor('renameFolder'));
+    const updated = await folderRepository[method](userId, folderId, change, rolesForAction('renameFolder'));
     if (!updated) {
       return response.status(403).json({ code: 'FORBIDDEN' });
     }
@@ -263,6 +282,20 @@ function createFolderRouter({
         details: { policyVersion: result.policyVersion ?? null, rotationId: result.rotationId ?? null },
         ipAddress: request.ip ?? null,
       });
+      if (typeof clinicalRepository?.notifyMemberChange === 'function') {
+        const meta = result._notification;
+        if (meta?.target) {
+          clinicalRepository.notifyMemberChange({
+            folderId: request.params.folderId,
+            actorUserId: request.user.id,
+            actorName: request.user.fullName ?? null,
+            action,
+            membershipId: meta.target.membershipId ?? null,
+            targetUserId: meta.target.userId ?? null,
+            role: meta.target.role ?? null,
+          }).catch(() => {});
+        }
+      }
       response.status(202).json(result);
     };
   }
@@ -274,4 +307,4 @@ function createFolderRouter({
   return router;
 }
 
-module.exports = { createFolderRouter, hasFolderPermission };
+module.exports = { createFolderRouter };

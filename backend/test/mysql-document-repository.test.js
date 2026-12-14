@@ -53,6 +53,8 @@ test('version downloads need a ready folder and return only the caller envelope'
     assert.match(sql, /m\.user_id = \? AND m\.status = 'ACTIVE'/);
     assert.match(sql, /r\.version_id = v\.version_id AND r\.status = 'ACTIVE'/);
     assert.match(sql, /e\.recipient_user_id = m\.user_id AND e\.recipient_membership_id = m\.membership_id/);
+    assert.match(sql, /ORDER BY latest.created_at DESC, latest.rotation_id DESC LIMIT 1/);
+    assert.match(sql, /k.status IN \('ACTIVE', 'RETIRED'\)/);
     assert.equal(args[1], versionId);
     if (args[0] !== '7') return [[]];
     return [[{
@@ -85,7 +87,7 @@ test('version downloads need a ready folder and return only the caller envelope'
   state.envelope = false;
   assert.deepEqual(await repository.getVersionContentForUser('7', versionId), { code: 'ENVELOPE_NOT_AVAILABLE' });
   assert.deepEqual(await repository.getVersionManifestForUser('7', versionId), { code: 'ENVELOPE_NOT_AVAILABLE' });
-  for (const [rotationStatus, deleting] of [['PENDING', 0], ['WAITING_FOR_OWNER', 0], [null, 1]]) {
+  for (const [rotationStatus, deleting] of [['PENDING', 0], ['WAITING_FOR_KEY', 0], ['WAITING_FOR_OWNER', 0], [null, 1]]) {
     Object.assign(state, { rotationStatus, deleting });
     assert.deepEqual(await repository.getVersionContentForUser('7', versionId), { code: 'FOLDER_NOT_READY' });
   }
@@ -93,8 +95,8 @@ test('version downloads need a ready folder and return only the caller envelope'
   assert.equal((await repository.getVersionContentForUser('7', versionId)).revisionId, revisionId);
 });
 
-test('upload contexts lock the folder, check the base version and snapshot recipient keys', async () => {
-  const state = { currentVersionId: versionId, missingKeyFor: null };
+test('upload contexts lock the folder, check the base version and snapshot active recipient keys', async () => {
+  const state = { currentVersionId: versionId, rotationStatus: 'COMPLETED', missingKeyFor: null, disabledMember: false };
   const { pool, events } = createFakeMysql((sql, args, events) => {
     if (sql.includes('FROM Treatment_Folder')) {
       assert.match(sql, /FOR UPDATE$/);
@@ -105,20 +107,26 @@ test('upload contexts lock the folder, check the base version and snapshot recip
       events.push('lock membership');
       return [[{ membershipId: '70', role: args[1] === '7' ? 'EDITOR' : 'VIEWER', status: 'ACTIVE' }]];
     }
-    if (sql.includes('FROM Folder_Policy')) return [[{ policyVersion: 3, rotationStatus: 'COMPLETED', deleting: 0 }]];
+    if (sql.includes('FROM Folder_Policy')) {
+      assert.match(sql, /ORDER BY j.created_at DESC, j.rotation_id DESC LIMIT 1/);
+      return [[{ policyVersion: 3, rotationStatus: state.rotationStatus, deleting: 0 }]];
+    }
     if (sql.includes('FROM Document WHERE document_id = ? AND folder_id = ?')) {
       assert.match(sql, /FOR UPDATE$/);
       events.push('lock document');
       return [[{ currentVersionId: state.currentVersionId }]];
     }
     if (sql.includes('MAX(version_number)')) return [[{ versionNumber: 4 }]];
-    if (sql.includes("FROM Folder_Membership WHERE folder_id = ? AND status = 'ACTIVE' ORDER BY user_id")) {
-      return [[{ membershipId: '70', userId: '7' }, { membershipId: '90', userId: '9' }]];
+    if (sql.includes('FROM Folder_Membership AS m')) {
+      assert.match(sql, /INNER JOIN `User` AS u ON u.user_id = m.user_id AND u.account_status = 'ACTIVE'/);
+      assert.match(sql, /m.status = 'ACTIVE'.*FOR SHARE$/);
+      const members = [{ membershipId: '70', userId: '7' }, { membershipId: '90', userId: '9' }];
+      return [state.disabledMember ? members.slice(0, 1) : members];
     }
     assert.match(sql, /^INSERT INTO Upload_Context/);
     events.push('insert context');
     const recipients = JSON.parse(args[11]);
-    assert.deepEqual(recipients.map(({ userId }) => userId), ['7', '9']);
+    assert.deepEqual(recipients.map(({ userId }) => userId), state.disabledMember ? ['7'] : ['7', '9']);
     assert.equal(recipients.some((recipient) => 'publicKeyJwk' in recipient), false);
     return [{ affectedRows: 1 }];
   });
@@ -145,17 +153,23 @@ test('upload contexts lock the folder, check the base version and snapshot recip
   events.length = 0;
   assert.deepEqual(await repository.createUploadContext('8', folderId, request), { code: 'FORBIDDEN' });
   assert.deepEqual(events.slice(-2), ['rollback', 'release']);
+  state.rotationStatus = 'WAITING_FOR_KEY';
+  assert.deepEqual(await repository.createUploadContext('7', folderId, request), { code: 'FOLDER_NOT_READY' });
+  state.rotationStatus = 'COMPLETED';
   state.currentVersionId = 'newer';
   assert.deepEqual(await repository.createUploadContext('7', folderId, request), { code: 'VERSION_CONFLICT', currentVersionId: 'newer' });
   state.missingKeyFor = '9';
   assert.deepEqual(await repository.createUploadContext('7', folderId, { purpose: 'NEW_DOCUMENT' }), { code: 'RECIPIENT_KEY_MISSING', userIds: ['9'] });
+  state.disabledMember = true;
+  const afterDisable = await repository.createUploadContext('7', folderId, { purpose: 'NEW_DOCUMENT' });
+  assert.deepEqual(afterDisable.recipients.map(({ userId }) => userId), ['7']);
 });
 
 test('publishing a new version re-checks the context under lock and rejects stale state', async () => {
   const signer = await createSigner();
   const context = createUploadContextFixture({ purpose: 'NEW_VERSION', folderId, documentId, baseVersionId: versionId, versionNumber: 2 });
   const upload = await createSignedUpload(context, signer);
-  const state = { currentVersionId: versionId, policyVersion: context.policyVersion, consumedAt: null };
+  const state = { currentVersionId: versionId, policyVersion: context.policyVersion, consumedAt: null, disabledMember: false };
   const { pool, events } = createFakeMysql((sql, args, events) => {
     if (sql === 'SELECT folder_id AS folderId FROM Document WHERE document_id = ?') {
       assert.ok(
@@ -179,6 +193,10 @@ test('publishing a new version re-checks the context under lock and rejects stal
       return [[{ ...context, recipients: JSON.stringify(context.recipients), consumedAt: state.consumedAt, expired: 0 }]];
     }
     if (sql.includes('FROM Folder_Policy')) return [[{ policyVersion: state.policyVersion, rotationStatus: null, deleting: 0 }]];
+    if (sql.includes('FROM Folder_Membership AS m')) {
+      assert.match(sql, /u.account_status = 'ACTIVE'.*m.status = 'ACTIVE'.*FOR SHARE$/);
+      return [state.disabledMember ? context.recipients.slice(0, 1) : context.recipients];
+    }
     if (sql.startsWith('SELECT current_version_id AS currentVersionId FROM Document')) {
       assert.match(sql, /FOR UPDATE$/);
       events.push('lock document');
@@ -226,6 +244,7 @@ test('publishing a new version re-checks the context under lock and rejects stal
     [{ currentVersionId: 'newer' }, { code: 'VERSION_CONFLICT', currentVersionId: 'newer' }],
     [{ currentVersionId: versionId, policyVersion: context.policyVersion + 1 }, { code: 'CONTEXT_STALE' }],
     [{ policyVersion: context.policyVersion, consumedAt: new Date() }, { code: 'CONTEXT_USED' }],
+    [{ consumedAt: null, disabledMember: true }, { code: 'CONTEXT_STALE' }],
   ];
   for (const [change, expected] of failures) {
     Object.assign(state, change);

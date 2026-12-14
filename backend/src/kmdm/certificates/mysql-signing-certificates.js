@@ -1,6 +1,6 @@
 const { createPublicKey } = require('node:crypto');
 const { createMysqlAuditRepository } = require('../../audit/mysql-audit-repository');
-const { createMysqlKeyDirectory } = require('../keys/mysql-key-directory');
+const { createMysqlKeyDirectory } = require('../registry/mysql-key-directory');
 
 function createMysqlSigningCertificates(pool, authority) {
   const keys = createMysqlKeyDirectory();

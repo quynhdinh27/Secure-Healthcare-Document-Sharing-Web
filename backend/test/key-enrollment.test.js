@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
+const { createAppFetch } = require('./helpers/app-fetch');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
-const { createMysqlKeyEnrollmentRepository } = require('../src/kmdm/keys/mysql-key-enrollment-repository');
+const { createMysqlKeyEnrollmentRepository } = require('../src/kmdm/registry/mysql-key-enrollment-repository');
 
 // Keep the SQL adapter exercised while running the real HTTP and crypto paths without a database.
 function createPoolFixture() {
@@ -12,6 +12,7 @@ function createPoolFixture() {
     const sql = statement.replace(/\s+/g, ' ').trim();
     const [first, second, third] = values;
     if (sql.startsWith('SELECT user_id FROM')) return [[{ user_id: first }]];
+    if (sql.startsWith('SELECT f.folder_id AS folderId')) return [[]];
     if (sql.startsWith('SELECT key_id FROM')) {
       return [[...rows.values()].filter(
         (row) => row.userId === first && row.purpose === second && row.status === 'ACTIVE',
@@ -50,7 +51,7 @@ function createPoolFixture() {
   };
 }
 
-test('cookie-authenticated setup enrolls and restores browser SIGN and ENC keys', async (t) => {
+test('cookie-authenticated setup enrolls and restores browser SIGN and ENC keys', async () => {
   const { beginKeyEnrollment, answerKeyChallenge, finalizeLocalKey, restorePrivateKey } =
     await import('../../crypto/keys/enrollment.js');
   // The test provider isolates transport and backup binding from Argon2's work factor.
@@ -61,10 +62,8 @@ test('cookie-authenticated setup enrolls and restores browser SIGN and ENC keys'
     seedUsers: [{ email: 'keys@medshare.test', password: 'TestPassword!', fullName: 'Test Staff' }],
     keyEnrollmentRepository: createMysqlKeyEnrollmentRepository(pool),
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+  const request = createAppFetch(app);
+  const base = '/api/v1';
   const jar = new Map();
   async function call(path, method = 'GET', body, useCsrf = true) {
     const headers = { cookie: [...jar.values()].join('; ') };
@@ -72,7 +71,7 @@ test('cookie-authenticated setup enrolls and restores browser SIGN and ENC keys'
       headers['x-csrf-token'] = decodeURIComponent(jar.get('medshare_csrf').split('=')[1]);
     }
     if (body !== undefined) headers['content-type'] = 'application/json';
-    const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await request(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     for (const cookie of res.headers.getSetCookie()) jar.set(cookie.split('=')[0], cookie.split(';')[0]);
     return { status: res.status, data: await res.json() };
   }

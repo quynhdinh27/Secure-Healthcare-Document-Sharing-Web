@@ -13,33 +13,44 @@ export function Badge({ tone, children }) {
 
 export function RoleBadge({ role }) {
   const r = String(role || '').toUpperCase();
-  return <span className="role-label">{r ? r[0] + r.slice(1).toLowerCase() : '—'}</span>;
+  const mod = r === 'OWNER' ? 'owner' : r === 'EDITOR' ? 'editor' : r === 'VIEWER' ? 'viewer' : r === 'ADMIN' ? 'admin' : 'neutral';
+  const label = r === 'ADMIN' ? 'Admin' : r ? r[0] + r.slice(1).toLowerCase() : '—';
+  return <span className={cx('role-badge', `role-badge--${mod}`)}>{label}</span>;
 }
 
 export function StatusBadge({ status }) {
   const s = String(status || '').toUpperCase();
   const map = {
-    ACTIVE: ['', 'Active'],
-    AVAILABLE: ['', 'Available'],
-    CURRENT: ['', 'Current'],
-    SUCCESS: ['', 'Success'],
-    READY: ['', 'Ready'],
+    ACTIVE: ['ok', 'Active'],
+    AVAILABLE: ['ok', 'Available'],
+    CURRENT: ['ok', 'Current'],
+    SUCCESS: ['ok', 'Success'],
+    READY: ['ok', 'Ready'],
+    CREATED: ['ok', 'Created'],
+    UPDATED: ['info', 'Updated'],
+    REACTIVATED: ['ok', 'Reactivated'],
+    DEACTIVATED: ['danger', 'Disabled'],
     DISABLED: ['danger', 'Disabled'],
     INACTIVE: ['danger', 'Inactive'],
     FAILED: ['danger', 'Failed'],
     FAILURE: ['danger', 'Failed'],
     REVOKED: ['danger', 'Revoked'],
-    RETIRED: ['', 'Replaced'],
+    COMPROMISED: ['danger', 'Compromised'],
+    SUPERSEDED: ['', 'Superseded'],
+    RETIRED: ['', 'Retired'],
     PENDING_VERIFICATION: ['warn', 'Pending'],
-    COMPLETED: ['', 'Completed'],
-    COMMITTED: ['', 'Done'],
-    IN_PROGRESS: ['', 'In progress'],
-    ROTATING: ['warn', 'Rotating keys'],
-    STAGED: ['', 'Re-encrypted'],
-    PENDING: ['', 'Waiting'],
-    WAITING_FOR_CLIENT: ['warn', 'Needs re-encryption'],
-    WAITING_FOR_OWNER: ['warn', 'Waiting for the folder owner'],
-    WAITING_FOR_KEY: ['warn', 'Waiting for new key'],
+    COMPLETED: ['ok', 'Completed'],
+    COMMITTED: ['ok', 'Committed'],
+    IN_PROGRESS: ['info', 'In progress'],
+    ROTATING: ['warn', 'Updating'],
+    STAGED: ['info', 'Staged'],
+    PENDING: ['warn', 'Pending'],
+    WAITING_FOR_CLIENT: ['warn', 'Awaiting sync'],
+    WAITING_FOR_OWNER: ['warn', 'Awaiting owner'],
+    WAITING_FOR_KEY: ['warn', 'Awaiting key'],
+    VIEWING: ['info', 'Viewing'],
+    UNIDENTIFIED: ['', 'Unidentified'],
+    NOT_RECORDED: ['', 'Not recorded'],
   };
   const [tone, label] = map[s] ?? ['', s ? s[0] + s.slice(1).toLowerCase() : '—'];
   return <Badge tone={tone}>{label}</Badge>;
@@ -48,20 +59,85 @@ export function StatusBadge({ status }) {
 export function PageHeader({ title, sub, children }) {
   return (
     <header className="page-head">
-      <div>
+      <div className="page-head__copy">
         <h1>{title}</h1>
-        {sub && <p className="sub">{sub}</p>}
+        {sub && <div className="sub">{sub}</div>}
       </div>
       {children && <div className="head-actions">{children}</div>}
     </header>
   );
 }
 
-export function Button({ variant, size, block, to, children, ...p }) {
-  const c = cx('btn', variant, size, block && 'block');
+export function Button({ variant, size, block, to, className, children, ...p }) {
+  const c = cx('btn', variant, size, block && 'block', className);
   return to && !p.disabled
     ? <Link className={c} to={to} {...p}>{children}</Link>
     : <button type="button" className={c} {...p}>{children}</button>;
+}
+
+/**
+ * Role-aware action button: when `allowed` is false, renders a muted, focusable,
+ * non-activatable button with a clear hover/focus reason (aria-disabled + tooltip).
+ */
+export function RestrictedButton({
+  allowed,
+  reason,
+  variant,
+  size,
+  block,
+  to,
+  onClick,
+  children,
+  className,
+  disabled,
+  type,
+  ...rest
+}) {
+  const tipId = useId();
+  if (allowed) {
+    return (
+      <Button
+        variant={variant}
+        size={size}
+        block={block}
+        to={to}
+        onClick={onClick}
+        className={className}
+        disabled={disabled}
+        type={type}
+        {...rest}
+      >
+        {children}
+      </Button>
+    );
+  }
+  const c = cx('btn', size, block && 'block', 'btn--restricted', className);
+  const blockActivation = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const blockKey = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  return (
+    <span className="restricted-wrap" data-tooltip={reason || undefined}>
+      <button
+        type="button"
+        className={c}
+        aria-disabled="true"
+        aria-describedby={reason ? tipId : undefined}
+        onClick={blockActivation}
+        onKeyDown={blockKey}
+        {...rest}
+      >
+        {children}
+      </button>
+      {reason && <span id={tipId} className="sr-only">{reason}</span>}
+    </span>
+  );
 }
 
 export function LoadOlderEvents({ hasMore, loading, error, onLoad, unavailableMessage }) {
@@ -158,6 +234,16 @@ export function Pagination({ page, nextPage, busy, onPageChange, label }) {
   );
 }
 
+export function Empty({ title, description, action }) {
+  return (
+    <div className="empty">
+      <strong>{title}</strong>
+      {description && <p>{description}</p>}
+      {action}
+    </div>
+  );
+}
+
 const rowControls = 'a, button, input, select, textarea, summary, [role="button"], [tabindex]';
 
 export function Table({ columns, rows, onRowClick, empty = 'Nothing here yet.', rowKey = (r) => r.id, caption, compact = false }) {
@@ -177,13 +263,7 @@ export function Table({ columns, rows, onRowClick, empty = 'Nothing here yet.', 
 
   if (!rows.length) {
     const content = typeof empty === 'string' ? { title: empty } : empty;
-    return (
-      <div className="empty">
-        <strong>{content.title}</strong>
-        {content.description && <p>{content.description}</p>}
-        {content.action}
-      </div>
-    );
+    return <Empty title={content.title} description={content.description} action={content.action} />;
   }
 
   return (

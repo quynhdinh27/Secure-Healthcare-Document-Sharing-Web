@@ -55,7 +55,7 @@ function createAuthService({
       return { csrfToken };
     },
 
-    async login({ email, password, csrfToken, ipAddress = null, userAgent = null }) {
+    async login({ email, password, csrfToken, ipAddress = null, userAgent = null, deviceCookie }) {
       const normalizedEmail = email.trim().toLowerCase();
       const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
       const clippedUa = userAgent == null ? null : String(userAgent).slice(0, 255);
@@ -63,7 +63,7 @@ function createAuthService({
       const user = await userRepository.findByEmailWithAuth(normalizedEmail);
       const passwordValid = await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
 
-      if (!user || !user.passwordHash || !passwordValid) {
+      async function rejectCredentials() {
         await auditService.record({
           actorId: user?.userId ?? null,
           actionType: 'AUTH_LOGIN',
@@ -75,6 +75,7 @@ function createAuthService({
         });
         throw invalidCredentials();
       }
+      if (!user || !user.passwordHash || !passwordValid) return rejectCredentials();
 
       if (user.accountStatus !== 'ACTIVE') {
         await auditService.record({
@@ -93,8 +94,9 @@ function createAuthService({
       const sessionToken = generateOpaqueToken();
       const tokenHash = sha256Hex(sessionToken);
       const csrfTokenHash = sha256Hex(csrfToken);
+      const deviceToken = deviceCookie?.accounts.get(String(user.userId)) ?? deviceCookie?.legacy;
 
-      await sessionRepository.createSession({
+      const session = await sessionRepository.createSession({
         sessionId,
         userId: user.userId,
         tokenHash,
@@ -102,7 +104,10 @@ function createAuthService({
         ttlMs: sessionTtlMs,
         ipAddress: clippedIp,
         userAgent: clippedUa,
+        expectedPasswordHash: user.passwordHash,
+        deviceTokenHash: deviceToken ? sha256Hex(deviceToken) : null,
       });
+      if (session === null) return rejectCredentials();
 
       await auditService.record({
         actorId: user.userId,
@@ -133,7 +138,9 @@ function createAuthService({
 
       const lastSeenMs = found.session.lastSeenAt ? Date.parse(found.session.lastSeenAt) : NaN;
       if (!Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs >= lastSeenThrottleMs) {
-        await sessionRepository.touchLastSeen(found.session.sessionId);
+        await sessionRepository.touchLastSeen(found.session.sessionId, {
+          deviceId: found.session.deviceId, userId: found.session.userId,
+        });
       }
 
       const userIdStr = String(found.user.userId);
@@ -147,6 +154,7 @@ function createAuthService({
           accountStatus: found.user.accountStatus,
           departmentId: found.user.departmentId == null ? null : String(found.user.departmentId),
           sessionId: found.session.sessionId,
+          deviceId: found.session.deviceId ?? null,
           reauthenticatedAt: found.session.reauthenticatedAt ?? null,
         },
         safeUser: toSafeUserDto(found.user),

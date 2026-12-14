@@ -1,11 +1,11 @@
-// Live backend WebCrypto adapter matching backend/src/kmdm/policy/folder-policy-signatures.js,
-// backend/src/kmdm/verification/document-manifest.js, and backend/src/kmdm/rotations/rotation-router.js.
+// Live backend WebCrypto adapter matching backend/src/kmdm/policy-signatures.js,
+// backend/src/kmdm/manifest.js, and backend/src/kmdm/rotations/rotation-router.js.
 import { base64url, bytes, canonicalBytes, fromBase64url } from '../crypto/encoding.js';
 import { decryptAesGcm, encryptAesGcm, generateDek } from '../crypto/primitives/aes-gcm.js';
 import { signRecord } from '../crypto/primitives/ecdsa.js';
 import { sha256 } from '../crypto/primitives/sha256.js';
 import { packContainer, unpackContainer } from '../crypto/documents/author-record.js';
-import { loadLocalKey } from '../crypto/keys/storage.js';
+import { loadRecipientKey } from '../crypto/keys/storage.js';
 import { MAX_CIPHERTEXT_BYTES } from '../utils/constants.js';
 
 const RSA_OAEP = { name: 'RSA-OAEP', hash: 'SHA-256' };
@@ -127,9 +127,8 @@ export async function canonicalRsaJwkSpki(jwk) {
   };
 }
 
-// Verify that the server-supplied recipient list matches the Owner's ECDSA-signed
-// Folder_Policy and that every recipient JWK is a valid 3072-bit RSA-OAEP public key
-// matching its declared SHA-256 fingerprint.
+// Match the recipient list to the owner-signed policy, excluding accounts the
+// hospital account directory has disabled. Verify each recipient RSA key.
 //
 // Trust boundary (per docs/superpowers/specs/2026-11-23-document-management-design.md):
 // - Folder_Policy binds { userId, role } under the Owner's ECDSA P-256 signature.
@@ -158,9 +157,9 @@ export async function verifyRecipientSetAgainstSignedPolicy({
     : (policyResponse.signedPolicy ?? policyResponse);
 
   let policyMembers = null;
-  let signingKeyId;
   let signedObject = null;
   let signature = null;
+  let signingKeyId;
   let expectedOwnerId = null;
 
   if (sp?.payload?.purpose === 'INITIAL_FOLDER_POLICY' && Array.isArray(sp.payload.members)) {
@@ -194,7 +193,8 @@ export async function verifyRecipientSetAgainstSignedPolicy({
   const ownerKeys = Array.isArray(policyResponse.ownerSigningKeys)
     ? policyResponse.ownerSigningKeys
     : (policyResponse.ownerSigningKey ? [policyResponse.ownerSigningKey] : []);
-  const matchingOwnerKeys = ownerKeys.filter((k) => String(k?.userId) === expectedOwnerId && k?.publicKeyJwk && (!signingKeyId || k.keyId === signingKeyId));
+  const matchingOwnerKeys = ownerKeys.filter((k) => String(k?.userId) === expectedOwnerId && k?.publicKeyJwk
+    && (!signingKeyId || k.keyId === signingKeyId));
   if (matchingOwnerKeys.length === 0) {
     throw new Error('Cannot verify folder policy signature: owner signing public key was not provided.');
   }
@@ -210,6 +210,13 @@ export async function verifyRecipientSetAgainstSignedPolicy({
   }
 
   const policyMembersById = new Map(policyMembers.map((m) => [String(m.userId), m]));
+  const disabledUserIds = policyResponse.disabledRecipientUserIds ?? [];
+  if (!Array.isArray(disabledUserIds)) throw new Error('Invalid disabled recipient list.');
+  const disabled = new Set(disabledUserIds.map(String));
+  if (selfEncryptionKey && disabled.has(String(selfEncryptionKey.userId))) {
+    throw new Error('Your account was marked disabled in the folder recipient list.');
+  }
+  const expectedUsers = [...policyMembersById.keys()].filter((uid) => !disabled.has(uid));
   const seenUsers = new Set();
   for (const r of recipients) {
     const uid = String(r.userId ?? '');
@@ -253,13 +260,11 @@ export async function verifyRecipientSetAgainstSignedPolicy({
     }
   }
 
-  if (policyMembersById.size !== seenUsers.size) {
+  if (expectedUsers.length !== seenUsers.size) {
     throw new Error('Server recipient set count does not match the signed folder policy.');
   }
-  for (const uid of seenUsers) {
-    if (!policyMembersById.has(uid)) {
-      throw new Error(`Refused to wrap DEK for user ${uid}: not present in signed folder policy v${policyVersion}.`);
-    }
+  if (expectedUsers.some((uid) => !seenUsers.has(uid))) {
+    throw new Error('Server recipients do not match the eligible members in the signed folder policy.');
   }
 }
 
@@ -397,7 +402,7 @@ function tryDetectMedshareContainer(decrypted) {
   }
 }
 
-export async function openBackendDocument({ evidence, ciphertext, userId, expected = null }) {
+export async function openBackendDocument({ evidence, ciphertext, userId, expected = null, rotationSource = false }) {
   const { manifest, signature, signer, envelope, author } = evidence;
   if (!manifest || !signature || !signer?.publicKeyJwk || !envelope?.keyId || !envelope?.wrappedDek) {
     throw new Error('Incomplete cryptographic evidence from server.');
@@ -429,9 +434,11 @@ export async function openBackendDocument({ evidence, ciphertext, userId, expect
     throw new Error('Encrypted file integrity hash mismatch.');
   }
 
-  const privateKey = await loadLocalKey(String(userId), envelope.keyId);
+  const privateKey = await loadRecipientKey(String(userId), envelope.keyId, { rotationSource });
   if (!privateKey) {
-    throw new Error('This version is encrypted for a key that isn’t on this device. Restore your encryption key in Security & keys.');
+    throw Object.assign(new Error('This document version cannot be opened on this browser yet. Please unlock document access to continue.'), {
+      code: 'DEVICE_KEY_UNAVAILABLE',
+    });
   }
 
   const rawDek = new Uint8Array(await crypto.subtle.decrypt(

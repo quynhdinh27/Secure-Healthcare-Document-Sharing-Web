@@ -5,7 +5,7 @@ const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const canonicalize = require('canonicalize');
-const { fingerprintPublicJwk, toPublicJwk } = require('../../src/kmdm/keys/mysql-key-directory');
+const { fingerprintPublicJwk, toPublicJwk } = require('../../src/kmdm/registry/mysql-key-directory');
 const { buildApp } = require('../../src/main');
 
 const { subtle } = webcrypto;
@@ -85,9 +85,12 @@ async function addFolderMember({ call, owner, folderId, userId, role }) {
   const context = await call(`/folders/${folderId}/policy-contexts`, owner.userId, 201, {
     method: 'POST', body: { action: 'ADD_MEMBER', userId, role },
   });
-  const ownerSignature = await signPayload(owner.keys.signing.privateJwk, { purpose: 'FOLDER_MEMBERSHIP_CHANGE', context });
+  const signingKeyId = owner.keys.signing.keyId;
+  const ownerSignature = await signPayload(owner.keys.signing.privateJwk, {
+    purpose: 'FOLDER_MEMBERSHIP_CHANGE', context, signingKeyId,
+  });
   return call(`/folders/${folderId}/members`, owner.userId, 202, {
-    method: 'POST', body: { policyContextId: context.contextId, ownerSignature },
+    method: 'POST', body: { policyContextId: context.contextId, ownerSignature, signingKeyId },
   });
 }
 

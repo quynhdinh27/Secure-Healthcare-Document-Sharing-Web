@@ -1,4 +1,5 @@
 const express = require('express');
+const { createKmdm } = require('./kmdm');
 const { createFolderRouter } = require('./folders/folder-router');
 const { createMysqlFolderRepository } = require('./folders/mysql-folder-repository');
 const { executeFolderDeletion, startFolderDeletionSweeper } = require('./folders/folder-cleanup-worker');
@@ -19,23 +20,12 @@ const { createMysqlUserRepository } = require('./users/mysql-user-repository');
 const { createUserService } = require('./users/user-service');
 const { createUsersRouter } = require('./users/users-router');
 const { createAdminUsersRouter } = require('./users/admin-users-router');
-
-const {
-  createFolderPolicyVerifiers, createKeysRouter, createMysqlKeyDirectory, createMysqlKeyEnrollmentRepository,
-  createMysqlRotationRepository, mountRotationRoutes, queueMysqlFolderRotation,
-} = require('./kmdm');
-
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-function adminFolderMutationGuard(request, response, next) {
-  if (request.user?.accountType === 'ADMIN' && MUTATING_METHODS.has(request.method)) {
-    return response.status(403).json({
-      code: 'FORBIDDEN',
-      message: 'Hospital Administrators cannot create or modify treatment folders.',
-    });
-  }
-  return next();
-}
+const { createDevicesRouter } = require('./devices/devices-router');
+const { createMysqlDeviceRepository } = require('./devices/mysql-device-repository');
+const { createClinicalRouter } = require('./clinical/clinical-router');
+const { createMysqlClinicalRepository } = require('./clinical/mysql-clinical-repository');
+const { createInMemoryClinicalRepository } = require('./clinical/in-memory-clinical-repository');
+const { createAdminAnalyticsRouter } = require('./admin/admin-analytics-router');
 
 function createApp({
   authenticate,
@@ -64,8 +54,9 @@ function createApp({
   sessionTtlMs = 8 * 60 * 60 * 1000,
   reauthTtlMs = 5 * 60 * 1000,
   keyEnrollmentRepository,
+  deviceRepository,
+  clinicalRepository,
 } = {}) {
-  folderPolicyKeys ??= keyDirectory;
   const app = express();
   const resolvedCookieSecure = cookieSecure ?? true;
 
@@ -131,6 +122,7 @@ function createApp({
         userRepo.setRevokeUserSessionsHook((userId, reason) => sessionRepo.revokeUserSessions(userId, reason));
       }
 
+      if (!mysqlPool && !authService) deviceRepository ??= sessionRepo;
       authSvc = authSvc ?? createAuthService({
         userRepository: userRepo,
         sessionRepository: sessionRepo,
@@ -158,6 +150,15 @@ function createApp({
       requireCsrf: defaultRequireCsrf,
       cookieSecure: resolvedCookieSecure,
     }));
+    deviceRepository ??= mysqlPool && createMysqlDeviceRepository(mysqlPool);
+    if (!authenticate && deviceRepository) {
+      app.use('/api/v1/users/me/devices', defaultAuthenticate, defaultRequireCsrf, createDevicesRouter({
+        repository: deviceRepository,
+        verifyReauth: defaultVerifyFolderDeletionReauth,
+        auditService: auditSvc,
+        cookieSecure: resolvedCookieSecure,
+      }));
+    }
     app.use('/api/v1/users', createUsersRouter({
       userService: userSvc,
       authenticate: defaultAuthenticate,
@@ -167,6 +168,7 @@ function createApp({
       authenticate: defaultAuthenticate,
       requireAdmin: defaultRequireAdmin,
       requireCsrf: defaultRequireCsrf,
+      verifyReauth: defaultVerifyFolderDeletionReauth,
     }));
   }
 
@@ -178,37 +180,52 @@ function createApp({
     : (useDefaultAuth ? defaultVerifyFolderDeletionReauth : verifyFolderDeletionReauth);
 
   const repository = folderRepository ?? (mysqlPool && createMysqlFolderRepository(mysqlPool));
-  const enrollmentRepository = keyEnrollmentRepository ?? (mysqlPool && createMysqlKeyEnrollmentRepository(mysqlPool));
-  if (useDefaultAuth && enrollmentRepository) {
-    app.use('/api/v1/users/me/keys', defaultAuthenticate, defaultRequireCsrf, createKeysRouter({
-      repository: enrollmentRepository,
-      verifyReauth: defaultVerifyFolderDeletionReauth,
-      auditService: routerAuditSvc,
-    }));
+  const kmdm = createKmdm({
+    mysqlPool, keyDirectory, keyEnrollmentRepository, folderPolicyKeys,
+    requireSigningCertificate, signingCertificateAuthority,
+    verifyInitialFolderPolicy, verifyFolderPolicy, queueFolderRotation, canReadRotationSources,
+    useMysqlFolders: Boolean(mysqlPool && !folderRepository),
+    useDefaultAuth, requireExplicitStatus: useDefaultAuth && !authService,
+    auditService: routerAuditSvc,
+  });
+  if (useDefaultAuth) {
+    kmdm.mountRegistry(app, defaultAuthenticate, defaultRequireCsrf, defaultVerifyFolderDeletionReauth);
   }
-  folderPolicyKeys ??= mysqlPool && createMysqlKeyDirectory();
-  const policyVerifiers = typeof folderPolicyKeys?.lookupActiveSigningKey === 'function'
-    && typeof folderPolicyKeys?.canReceiveFolderKeys === 'function'
-    ? createFolderPolicyVerifiers(folderPolicyKeys, { requireSigningCertificate, signingCertificateAuthority })
-    : {};
   const documents = documentRepository ?? (mysqlPool && keyDirectory
     ? createMysqlDocumentRepository(mysqlPool, { keyDirectory, uploadContextTtlSeconds })
     : undefined);
+  const resolvedClinicalRepo = clinicalRepository ?? (mysqlPool
+    ? createMysqlClinicalRepository(mysqlPool)
+    : createInMemoryClinicalRepository({
+      folderRepository: repository,
+      documentRepository: documents,
+      userService: activeUserSvc,
+    }));
 
+  const { activeStaffGuard } = kmdm;
   const uploadBudget = createUploadBudget({ maxConcurrentPerUser: 2 });
 
   // Mounted before the folders router: its routes (/folders/:id/documents, ...)
   // would otherwise reach the folders router first.
   const documentAuth = useDefaultAuth
-    ? [defaultAuthenticate, defaultRequireCsrf, adminFolderMutationGuard]
-    : authenticate;
+    ? [defaultAuthenticate, defaultRequireCsrf, activeStaffGuard]
+    : (authenticate ? [authenticate, activeStaffGuard] : activeStaffGuard);
   app.use('/api/v1', createDocumentRouter({
     authenticate: documentAuth,
     documentRepository: documents,
     objectStorage,
     auditService: routerAuditSvc,
+    clinicalRepository: resolvedClinicalRepo,
     uploadBudget,
     maxUploadBytes,
+  }));
+
+  app.use('/api/v1', createClinicalRouter({
+    authenticate: routeAuth,
+    requireCsrf: useDefaultAuth ? defaultRequireCsrf : undefined,
+    clinicalRepository: resolvedClinicalRepo,
+    auditService: routerAuditSvc ?? activeAuditSvc,
+    requireExplicitStaffType: useDefaultAuth,
   }));
 
   const onFolderDeletionQueued = mysqlPool && objectStorage && !folderRepository
@@ -229,19 +246,13 @@ function createApp({
       sweepObjects: !documentRepository,
     });
   }
-  const activeKeyDir = folderPolicyKeys ?? keyDirectory;
-  const listOwnerSigningKeys = mysqlPool && typeof activeKeyDir?.listSigningKeysForUser === 'function'
-    ? (ownerId) => activeKeyDir.listSigningKeysForUser(mysqlPool, ownerId)
-    : null;
   const folderRouterOptions = {
     folderRepository: repository,
-    verifyInitialFolderPolicy: verifyInitialFolderPolicy ?? policyVerifiers.verifyInitialFolderPolicy,
-    verifyFolderPolicy: verifyFolderPolicy ?? policyVerifiers.verifyFolderPolicy,
-    queueFolderRotation: queueFolderRotation ?? (mysqlPool && !folderRepository ? queueMysqlFolderRotation : undefined),
+    ...kmdm.folderPolicy,
     verifyFolderDeletionReauth: folderReauthVerifier,
     auditService: routerAuditSvc,
+    clinicalRepository: resolvedClinicalRepo,
     onFolderDeletionQueued,
-    listOwnerSigningKeys,
     maxUploadBytes,
   };
   if (useDefaultAuth) {
@@ -249,45 +260,46 @@ function createApp({
       '/api/v1/folders',
       defaultAuthenticate,
       defaultRequireCsrf,
-      adminFolderMutationGuard,
+      activeStaffGuard,
       createFolderRouter(folderRouterOptions),
     );
   } else {
-    app.use('/api/v1/folders', createFolderRouter({
-      authenticate,
-      ...folderRouterOptions,
-    }));
+    app.use(
+      '/api/v1/folders',
+      ...(authenticate ? [authenticate] : []),
+      activeStaffGuard,
+      createFolderRouter({
+        ...folderRouterOptions,
+      }),
+    );
   }
 
   const dashboard = express.Router();
   if (routeAuth) dashboard.use(routeAuth);
   if (useDefaultAuth) dashboard.use(defaultRequireCsrf);
-  dashboard.get('/summary', async function getDashboardSummary(request, response) {
-    if (!request.user?.id) return response.status(401).json({ code: 'UNAUTHENTICATED' });
+  dashboard.get('/summary', activeStaffGuard, async function getDashboardSummary(request, response) {
+    response.set('Cache-Control', 'no-store');
     if (typeof repository?.getDashboardSummary !== 'function') {
       return response.status(503).json({ code: 'FOLDER_SERVICE_UNAVAILABLE' });
     }
     response.json(await repository.getDashboardSummary(request.user.id));
   });
   app.use('/api/v1/dashboard', dashboard);
-  const rotationRepository = mysqlPool && !folderRepository
-    ? createMysqlRotationRepository(mysqlPool, keyDirectory)
-    : undefined;
-  const rotationWork = keyDirectory && objectStorage ? rotationRepository : undefined;
-  mountRotationRoutes(app, {
-    routeAuth,
-    requireCsrf: useDefaultAuth ? defaultRequireCsrf : undefined,
-    requireRetryCsrf: defaultRequireCsrf ?? createAuthMiddleware({}).requireCsrf,
-    adminFolderMutationGuard,
-    repository,
-    rotationRepository,
-    rotationWork,
-    canReadRotationSources,
-    objectStorage,
-    auditService: routerAuditSvc,
-    uploadBudget,
-    maxUploadBytes,
+
+  kmdm.mountRotations(app, {
+    repository, routeAuth, defaultRequireCsrf, defaultRequireAdmin,
+    verifyReauth: folderReauthVerifier,
+    objectStorage, uploadBudget, maxUploadBytes,
   });
+
+  app.use('/api/v1/admin/analytics', createAdminAnalyticsRouter({
+    authenticate: routeAuth,
+    requireAdmin: useDefaultAuth ? defaultRequireAdmin : undefined,
+    mysqlPool,
+    userService: activeUserSvc,
+    auditService: activeAuditSvc,
+    folderRepository: repository,
+  }));
 
   const operations = express.Router();
   if (routeAuth) operations.use(routeAuth);

@@ -83,7 +83,7 @@ function createAuthMiddleware({ authService }) {
   }
 
   function verifyFolderDeletionReauth(request) {
-    return authService.verifyFolderDeletionReauth(request);
+    return authService.verifyFolderDeletionReauth?.(request) ?? false;
   }
 
   return {

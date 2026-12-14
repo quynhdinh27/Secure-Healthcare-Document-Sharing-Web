@@ -45,6 +45,19 @@ async function main() {
       context, author: owner, plaintext: v1Plain,
       documentName: 'Xét nghiệm máu', category: 'LABORATORY_RESULT', mimeType: 'text/plain',
     });
+    const original = v1Upload.form.get('metadata');
+    const { envelopes } = JSON.parse(original);
+    for (const replacement of [
+      envelopes[1], { ...envelopes[0], keyId: envelopes[1].keyId },
+      { ...envelopes[0], wrappedDek: envelopes[1].wrappedDek },
+    ]) {
+      const metadata = JSON.parse(original);
+      metadata.envelopes[0] = replacement;
+      v1Upload.form.set('metadata', JSON.stringify(metadata));
+      const rejected = await call(`/folders/${folderId}/documents`, owner.userId, 422, { method: 'POST', form: v1Upload.form });
+      assert.equal(rejected.code, 'RECIPIENTS_MISMATCH');
+    }
+    v1Upload.form.set('metadata', original);
     const v1 = await call(`/folders/${folderId}/documents`, owner.userId, 201, { method: 'POST', form: v1Upload.form });
     const reused = await prepareUpload({
       context, author: owner, plaintext: v1Plain, documentName: 'Lần 2', category: 'OTHER', mimeType: 'text/plain',
@@ -56,6 +69,11 @@ async function main() {
 
     // 3. Editor creates V2; an upload based on the old V1 conflicts.
     const versionRequest = { method: 'POST', body: { purpose: 'NEW_VERSION', documentId: v1.documentId, baseVersionId: v1.versionId } };
+    const separateFolder = await createFolderWithMembers({
+      call, owner, folder: { name: 'Separate folder', patientRef: 'SECOND', treatmentReference: `OTHER-${suffix}` },
+    });
+    const wrongFolder = await call(`/folders/${separateFolder}/upload-contexts`, owner.userId, 404, versionRequest);
+    assert.equal(wrongFolder.code, 'DOCUMENT_NOT_FOUND');
     const editorContext = await call(contextsPath, editor.userId, 201, versionRequest);
     const staleContext = await call(contextsPath, owner.userId, 201, versionRequest);
     const v2Plain = Buffer.from('Kết quả xét nghiệm máu - bản 2');
@@ -69,7 +87,18 @@ async function main() {
     assert.deepEqual(await downloadAndDecrypt({ call, user: viewer, versionId: v2.versionId }), v2Plain);
     assert.deepEqual(await downloadAndDecrypt({ call, user: viewer, versionId: v1.versionId }), v1Plain);
 
-    // 4. Role checks.
+    // 4. Compare KMDM decisions shown by the UI with direct API enforcement.
+    const capabilitiesPath = `/folders/${folderId}?include=capabilities`;
+    for (const [actor, role] of [[owner, 'OWNER'], [editor, 'EDITOR'], [viewer, 'VIEWER']]) {
+      const folder = await call(capabilitiesPath, actor.userId, 200);
+      assert.equal(folder.role, role);
+      assert.equal(folder.capabilities.canOpenDocument, true);
+      assert.equal(folder.capabilities.canUpload, role !== 'VIEWER');
+      assert.equal(folder.capabilities.canUploadVersion, role !== 'VIEWER');
+      assert.equal(folder.capabilities.canDeleteDocument, role === 'OWNER');
+      assert.equal(folder.capabilities.canManageMembers, role === 'OWNER');
+    }
+    assert.equal((await call(contextsPath, viewer.userId, 403, versionRequest)).code, 'FORBIDDEN');
     assert.equal((await call(contextsPath, viewer.userId, 403, newDocument)).code, 'FORBIDDEN');
     assert.equal((await call(`/documents/${v1.documentId}`, outsider.userId, 404)).code, 'DOCUMENT_NOT_FOUND');
     assert.equal((await call(`/documents/${v1.documentId}`, editor.userId, 403, { method: 'DELETE' })).code, 'FORBIDDEN');
@@ -115,6 +144,11 @@ async function main() {
       }
     }
 
+    const pending = await call(capabilitiesPath, editor.userId, 200);
+    assert.equal(pending.capabilities.canUpload, false);
+    assert.equal(pending.capabilities.canOpenDocument, false);
+    assert.equal(pending.capabilities.canPrepareRotation, true);
+    assert.equal(pending.capabilities.canCommitRotation, false);
     const cannotClaim = await call(`/key-rotations/${rotationId}/claim`, late.userId, 409, { method: 'POST' });
     assert.equal(cannotClaim.code, 'ROTATION_SOURCE_UNAVAILABLE');
     const addedResults = await completeRotation({ call, owner, executor: editor, rotationId, checkGuards: true });
@@ -151,7 +185,9 @@ async function main() {
     assert.equal((await call(downloadPath + '/content?revisionId=' + previousManifest.revisionId, editor.userId, 409)).code, 'REVISION_CHANGED');
     assert.equal((await call(downloadPath + '/manifest', viewer.userId, 404)).code, 'VERSION_NOT_FOUND');
     assert.equal((await call(downloadPath + '/content', viewer.userId, 404)).code, 'VERSION_NOT_FOUND');
-    console.log('PASS: upload, decryption, deletion, and key rotation after adding and revoking members on MySQL');
+    assert.equal((await call(capabilitiesPath, viewer.userId, 403)).code, 'FORBIDDEN');
+    assert.equal((await call(capabilitiesPath, editor.userId, 200)).capabilities.canUpload, true);
+    console.log('PASS: KMDM permissions, upload, decryption, deletion, and key rotation after adding and revoking members on MySQL');
   } finally {
     if (server) await server.close();
     await pool.end();

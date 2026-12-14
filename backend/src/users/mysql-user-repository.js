@@ -1,3 +1,5 @@
+const { revokeMysqlUserSessions } = require('../auth/mysql-session-repository');
+
 const ADMIN_USER_SELECT = `
   SELECT
     CAST(u.user_id AS CHAR) AS userId,
@@ -180,12 +182,14 @@ function createMysqlUserRepository(pool) {
       }
       if (trimmed.length > 0) {
         const pattern = `%${escapeLikePattern(trimmed)}%`;
-        conditions.push("(LOWER(u.full_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!')");
-        params.push(pattern, pattern);
+        conditions.push(
+          "(LOWER(u.full_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!' OR LOWER(COALESCE(d.department_name, '')) LIKE ? ESCAPE '!' OR LOWER(CONCAT('u-', CAST(u.user_id AS CHAR))) LIKE ? ESCAPE '!')",
+        );
+        params.push(pattern, pattern, pattern, pattern);
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const [[countRow]] = await pool.execute(
-        `SELECT COUNT(*) AS total FROM \`User\` AS u ${whereClause}`,
+        `SELECT COUNT(*) AS total FROM \`User\` AS u LEFT JOIN Department AS d ON d.department_id = u.department_id ${whereClause}`,
         params,
       );
       const total = Number(countRow?.total ?? 0);
@@ -247,6 +251,23 @@ function createMysqlUserRepository(pool) {
           [insertResult.insertId],
         );
         return { user: normalizeUserRow(rows[0]) };
+      });
+    },
+
+    resetPassword({ userId, passwordHash, actorId, recordAudit }) {
+      return runTransaction(async (connection) => {
+        const [[user]] = await connection.execute(
+          'SELECT user_id FROM `User` WHERE user_id = ? FOR UPDATE', [userId],
+        );
+        if (!user) return { code: 'USER_NOT_FOUND' };
+        await connection.execute(
+          'UPDATE `User` SET password_hash = ?, updated_by = ?, updated_at = UTC_TIMESTAMP() WHERE user_id = ?',
+          [passwordHash, actorId, userId],
+        );
+        await revokeMysqlUserSessions(connection, userId, 'PASSWORD_RESET');
+        await recordAudit?.(connection);
+        const [[updated]] = await connection.execute(`${ADMIN_USER_SELECT} WHERE u.user_id = ?`, [userId]);
+        return { user: normalizeUserRow(updated) };
       });
     },
 

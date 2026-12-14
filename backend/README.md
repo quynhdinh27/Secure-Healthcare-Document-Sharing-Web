@@ -1,17 +1,27 @@
 # Backend
 
-Express 5 + MySQL 8 (`migrations 000–023`). Chạy mọi lệnh dưới đây từ thư mục `backend/`.
+Express 5 + MySQL 8 (`migrations 000–024`). Chạy mọi lệnh dưới đây từ thư mục `backend/`.
+
+## KMDM trong Express
+
+[Điểm khởi tạo](src/kmdm/index.js) kết nối danh bạ khóa, chính sách, kiểm tra quyền và điều phối đổi khóa. Khi đóng gói, giữ thư mục [shared](../shared/) ngang cấp với `backend/` để nạp [chính sách dùng chung](../shared/kmdm/policy.mjs). Bản này đã chạy với Node.js 24.14.0, hỗ trợ nạp ES module đồng bộ từ CommonJS.
+
+`GET /api/v1/folders` và `GET /api/v1/folders/:id` nhận `?include=capabilities` để trả quyền theo hồ sơ. Xem [báo cáo, ma trận quyền và bằng chứng](../docs/medkey/KMDM.md).
 
 ## Chạy local lần đầu
 
 1. `npm install`
 2. `cp .env.example .env`, rồi đổi `DB_PASSWORD` và `DB_ROOT_PASSWORD` (chỉ dùng trên máy mình, tuyệt đối không commit `.env`).
 3. `docker compose up -d --wait`: chạy MySQL 8 (chỉ mở ở `127.0.0.1:3306`).
-4. `npm run migrate`: chạy toàn bộ các migration `000`–`022`.
+4. `npm run migrate`: chạy toàn bộ các migration `000`–`024`.
 5. Nạp dữ liệu mẫu (chọn 1 trong 2 cách):
-   - `npm run seed:users`: tạo 5 khoa phòng (`CARDIOLOGY`, `ONCOLOGY`, `RADIOLOGY`, `PEDIATRICS`, `GENERAL_MEDICINE`) và 16 tài khoản (2 Admin + 14 Staff) **chưa gắn sẵn khóa**, phù hợp nhất để đăng nhập từ trình duyệt và trải nghiệm trọn vẹn luồng thiết lập/sao lưu khóa E2EE.
+   - `npm run seed:users`: tạo 5 khoa phòng (`CARDIOLOGY`, `ONCOLOGY`, `RADIOLOGY`, `PEDIATRICS`, `GENERAL_MEDICINE`) và 16 tài khoản (3 Admin và 13 Staff, mỗi nhóm có 1 tài khoản bị vô hiệu hóa) **chưa gắn sẵn khóa**, phù hợp nhất để đăng nhập từ trình duyệt và trải nghiệm trọn vẹn luồng thiết lập/sao lưu khóa E2EE.
    - `npm run seed`: tạo 1 Admin, 15 Staff có sẵn cặp khóa dev (lưu ở `data/dev-keys/`) cùng 3 folder mẫu.
 6. `npm start`: backend chạy ở `http://localhost:3000` (hoặc cổng khai báo trong `PORT`, ví dụ `PORT=3100`).
+
+## Đổi tên mẫu trên cơ sở dữ liệu có sẵn
+
+Chạy `npm run rename:demo-users` để xem trước, sau đó `npm run rename:demo-users -- --apply` để đổi các tên mẫu còn nguyên mặc định. Lệnh hỗ trợ cả hai bộ seed. Tên đã sửa thủ công được giữ nguyên. Không cần tạo lại DB hay chạy lại `seed:users`, vì lệnh seed còn cập nhật mật khẩu và quyền. Xem [bảng đối chiếu với mock](../docs/medkey/README.md#tài-khoản-mẫu).
 
 ## Chế độ xác thực (`AUTH_MODE`)
 
@@ -24,34 +34,20 @@ Ciphertext được lưu trong `data/objects/` (`STORAGE_DRIVER=local`), đi kè
 
 | Lệnh | Việc |
 |---|---|
-| `npm test` | Chạy trọn bộ các bài test unit, router, repository, RBAC, rotation và cleanup (không cần MySQL đang mở) |
-| `npm run migrate` | Chạy các migration chưa chạy (`000`–`022`, ghi vào `schema_migrations`) |
+| `npm test` | Chạy trọn bộ **149 bài test** triển khai local, unit, router, repository, RBAC, thiết bị trạm chung, báo lộ khóa, Admin reset password, rotation và cleanup (không cần MySQL đang mở) |
+| `npm run migrate` | Chạy các migration chưa chạy (`000`–`024`, ghi vào `schema_migrations`) |
 | `npm run seed:users` | Tạo/cập nhật idempotent 5 khoa phòng và 16 tài khoản bệnh viện mẫu |
 | `npm run seed` | Tạo dữ liệu dev kèm khóa mẫu (chỉ chạy một lần trên DB trống) |
+| `npm run smoke:kmdm` | Cần OpenSSL 3 để tạo và dọn CA thử tạm thời. Kiểm thử chứng chỉ Owner bị thiếu, đã cấp và bị vô hiệu, phiên và phân quyền, từ chối kết quả đổi khóa, tạo lượt mới và dọn bản mã. Lệnh tạo dữ liệu thử, cần `NODE_ENV=test`, database riêng đã migrate có tên kết thúc bằng `_test` và `STORAGE_DIR` riêng. |
 | `npm run smoke:documents` | Kiểm tra upload, giải mã và xoay khóa sau khi thêm hoặc thu hồi thành viên trên MySQL (`AUTH_MODE=dev`) |
 | `npm run dev:complete-rotations -- <folderId>` | **Chỉ dev.** Hoàn tất rotation job cũ của folder trống |
 
-## Module quản lý và phân phối khóa (KMDM)
-
-KMDM nằm trong `src/kmdm/`. `index.js` là điểm kết nối với Express. Hai nhóm API công khai là `/api/v1/users/me/keys` và `/api/v1/key-rotations`, cùng endpoint retry hiện có.
-
-| Thư mục | Trách nhiệm |
-|---|---|
-| `keys/` | Đăng ký và tra cứu public key, challenge chứng minh sở hữu, nhận và trả backup đã mã hóa |
-| `certificates/` | Kiểm tra X.509, quản lý chứng chỉ theo `key_id` và ghi audit vòng đời chứng chỉ |
-| `policy/` | Tính quyền từ membership, kiểm tra chữ ký policy và xác định trạng thái mã hóa của folder |
-| `distribution/` | Tìm public key của người nhận và lưu DEK envelope vào cùng giao dịch với bản mã |
-| `verification/` | Kiểm tra manifest, chữ ký, ciphertext hash và envelope theo upload/rotation context |
-| `rotations/` | Tạo job, quản lý lease, nhận bản mã chờ và kích hoạt bản mã mới khi Owner ký duyệt |
-
-Folder và Document vẫn truy vấn membership hiện tại trước khi cấp quyền. API đọc tài liệu lấy envelope theo membership của người gọi. Trình duyệt giữ private key dạng rõ, tạo DEK và bọc DEK cho người nhận.
-
 ## Cấp chứng chỉ ký cho tài khoản demo
 
-1. Dùng tài khoản demo đăng nhập qua web và vào **Security & keys → Set up this device**. Sau khi trình duyệt vượt qua bước chứng minh sở hữu, khóa SIGN trong `User_Key` ở trạng thái `ACTIVE`.
+1. Dùng tài khoản demo đăng nhập qua web và vào **Account & workstations → Set up document access**. Sau khi trình duyệt vượt qua bước chứng minh sở hữu, khóa SIGN trong `User_Key` ở trạng thái `ACTIVE`.
 2. Operator chọn đúng `user_id` và `key_id` của khóa SIGN. Có thể lấy hai ID qua truy vấn MySQL bên dưới. Export tạo tệp PEM chỉ chứa public key của khóa SIGN đã đăng ký.
 3. Trên máy cấp chứng chỉ, dùng OpenSSL 3.5 với CA nội bộ để ký public key đã export. Giữ file `medshare-ca.key.pem` trên máy cấp. Chuyển tệp CA công khai và chứng chỉ tài khoản sang máy backend.
-4. Cấu hình `KMDM_CA_CERT_PATH` trong `backend/.env` trỏ tới tệp CA công khai. Chạy migration `023`, provision chứng chỉ và khởi động lại backend để nạp cấu hình CA.
+4. Cấu hình `KMDM_CA_CERT_PATH` trong `backend/.env` trỏ tới tệp CA công khai. Chạy migration `023_add_signing_certificates.sql`, provision chứng chỉ và khởi động lại backend để nạp cấu hình CA.
 
 ```sql
 SELECT u.email, k.user_id, k.key_id, k.certificate_status
@@ -101,7 +97,7 @@ Tài liệu OpenSSL [x509](https://docs.openssl.org/3.5/man1/openssl-x509/) và 
 
 - Sau khi chạy hết migrations, Owner hoặc Editor có envelope nguồn cho mọi phiên bản có thể nhận job (`claim`), giải mã nguồn, tạo `DEK` mới cho từng phiên bản và stage bản mã kèm envelope cho danh sách thành viên hiện tại.
 - Khi toàn bộ phiên bản của generation hiện tại đã `STAGED`, trạng thái chuyển sang chờ Owner duyệt (`WAITING_FOR_OWNER`), kể cả sau khi lease 5 phút của người chuẩn bị hết hạn. Owner có thể gia hạn review lease (`POST /api/v1/key-rotations/:id/review/renew`), đối chiếu bản mã nguồn – đích rồi ký kích hoạt (`commit`).
-- Nếu một job ở trạng thái `FAILED`, Owner của folder có thể đưa job về lại `PENDING` qua `POST /api/v1/rotations/:rotationId/retry` (có kiểm tra CSRF và quyền Owner).
+- Owner có thể thử lại tác vụ `FAILED` hoặc từ chối kết quả chờ duyệt sai bằng `POST /api/v1/rotations/:rotationId/retry`. Cả hai đều cần xác thực lại còn hạn và CSRF. Xem [quyền đọc lịch sử, cách từ chối và dọn bản mã cũ](../docs/medkey/KMDM.md).
 
 ## Làm lại DB từ đầu
 

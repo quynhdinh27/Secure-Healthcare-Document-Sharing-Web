@@ -1,4 +1,4 @@
-export function MedShareMark({ size = 36, tone = 'light', className = '' }) {
+export function MedShareMark({ size = 34, className = '' }) {
   return (
     <svg
       className={`medshare-logo__mark ${className}`.trim()}
@@ -8,19 +8,18 @@ export function MedShareMark({ size = 36, tone = 'light', className = '' }) {
       fill="none"
       aria-hidden="true"
     >
-      <rect width="64" height="64" rx="12" fill={tone === 'dark' ? '#004B42' : '#006B5C'} />
-      <path d="M11 49V15h9l16 19-6 7-10-12v20Z" fill="#FFFFFF" />
-      <path d="M34 30 46 15h7v34h-9V29l-4 5Z" fill="#B5E1D9" />
+      <rect width="64" height="64" rx="14" fill="#18549A" />
+      <path d="M27 16h10v11h11v10H37v11H27V37H16V27h11V16Z" fill="#FFFFFF" />
     </svg>
   );
 }
 
-export function MedShareLogo({ size = 36, tone = 'light', subtitle }) {
+export function MedShareLogo({ size = 34, subtitle = 'Hospital Portal' }) {
   return (
-    <div className="medshare-logo" data-tone={tone}>
-      <MedShareMark size={size} tone={tone} />
+    <div className="medshare-logo">
+      <MedShareMark size={size} />
       <div className="medshare-logo__text">
-        <span className="medshare-logo__wordmark">MedShare</span>
+        <span className="medshare-logo__wordmark">MedCore</span>
         {subtitle && <span className="medshare-logo__sub">{subtitle}</span>}
       </div>
     </div>

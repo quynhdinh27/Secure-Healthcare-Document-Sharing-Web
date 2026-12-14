@@ -35,19 +35,47 @@ export async function createEnvelopes(dek, scope, recipients) {
   return { envelopes, recipientCommitments }
 }
 
-export async function unwrapOwnEnvelope(scope, envelope, recipient) {
-  const { membershipId, recipientEncryptionKeyId, privateKey } = recipient
+async function verifyEnvelope(scope, envelope, recipient, commitment) {
+  const { membershipId, recipientEncryptionKeyId } = recipient
   requiredStrings(recipient, ['membershipId', 'recipientEncryptionKeyId'])
   if (envelope.membershipId !== membershipId || envelope.recipientEncryptionKeyId !== recipientEncryptionKeyId ||
       envelope.cryptoRevisionId !== scope.cryptoRevisionId || envelope.suiteId !== suiteId) {
     throw new Error('Envelope does not match recipient or revision')
   }
-  const commitments = scope.recipientCommitments.filter(item => item.membershipId === membershipId)
-  if (commitments.length !== 1 || commitments[0].recipientEncryptionKeyId !== recipientEncryptionKeyId ||
-      commitments[0].envelopeHash !== await hashRecord(envelope)) {
+  if (!commitment || commitment.recipientEncryptionKeyId !== recipientEncryptionKeyId ||
+      commitment.envelopeHash !== await hashRecord(envelope)) {
     throw new Error('Envelope commitment mismatch')
   }
   const wrapped = fromBase64url(envelope.wrappedDek)
   if (wrapped.length !== 384) throw new Error('Invalid wrapped DEK length')
+  return wrapped
+}
+
+// The mock uses membership IDs in its signed commitments. The MySQL wire format
+// uses user IDs instead. Both must cover the issued snapshot exactly once.
+export async function verifyEnvelopeSet(scope, envelopes, recipients) {
+  const commitments = scope.recipientCommitments
+  if (scope.suiteId !== suiteId || !recipients.length || !Array.isArray(envelopes) ||
+      !Array.isArray(commitments) || envelopes.length !== recipients.length || commitments.length !== recipients.length) {
+    throw new Error('Incomplete envelope set')
+  }
+  const expected = new Map(recipients.map(r => [r.membershipId, r]))
+  const signed = new Map(commitments.map(c => [c.membershipId, c]))
+  if (expected.size !== recipients.length || signed.size !== recipients.length ||
+      new Set(recipients.map(r => r.recipientEncryptionKeyId)).size !== recipients.length) {
+    throw new Error('Duplicate recipient or key')
+  }
+  for (const envelope of envelopes) {
+    const id = envelope.membershipId
+    const recipient = expected.get(id)
+    if (!expected.delete(id) || Object.keys(envelope).length !== 5) throw new Error('Unexpected envelope')
+    await verifyEnvelope(scope, envelope, recipient, signed.get(id))
+  }
+}
+
+export async function unwrapOwnEnvelope(scope, envelope, recipient) {
+  const { membershipId, recipientEncryptionKeyId, privateKey } = recipient
+  const commitments = scope.recipientCommitments.filter(item => item.membershipId === membershipId)
+  const wrapped = await verifyEnvelope(scope, envelope, recipient, commitments.length === 1 ? commitments[0] : null)
   return unwrapDek(wrapped, privateKey, await label(scope, recipientEncryptionKeyId))
 }

@@ -1,103 +1,51 @@
-const { folderCryptoState, isFolderReady } = require('../kmdm/policy/folder-crypto-state');
-const { randomBytes, randomUUID } = require('node:crypto');
-const { cancelMysqlFolderRotations } = require('../kmdm/rotations/mysql-folder-rotation-queue');
-const { rotationAwaitingOwnerSql } = require('../kmdm/rotations/rotation-progress');
-const { claimRotation, renewRotationLease } = require('../kmdm/rotations/rotation-lease');
+const { randomUUID } = require('node:crypto');
+const { rolePredicateSql, hasFolderPermission } = require('../kmdm/access-policy');
+const { createPolicyContext, commitMemberChange } = require('../kmdm/membership-policy');
+const { createSessionCoordinator, folderCryptoState, isFolderReady } = require('../kmdm/session-coordinator');
+const { createRotationJobs } = require('../kmdm/rotations/jobs');
+const { cancelMysqlFolderRotations, effectiveRotationStatusSql } = require('../kmdm/rotations/mysql-folder-rotation-queue');
+const { rotationAwaitingOwnerSql, latestRotationIdSql } = require('../kmdm/rotations/rotation-progress');
 
 const memberFoldersQuery = `
-  SELECT f.folder_id AS folderId, f.folder_name AS name, f.episode_ref AS treatmentReference,
-         f.updated_at AS updatedAt, f.description, m.role, m.status
+  SELECT f.folder_id AS folderId, f.folder_name AS name, f.patient_ref AS patientRef,
+         f.episode_ref AS treatmentReference, f.updated_at AS updatedAt, f.description, m.role, m.status
   FROM Treatment_Folder AS f
   INNER JOIN Folder_Membership AS m ON m.folder_id = f.folder_id
   WHERE m.user_id = ? AND m.status = 'ACTIVE'
 `;
 
-const rotationJobColumns = `
-  j.rotation_id AS rotationId, j.folder_id AS folderId,
-  j.policy_version AS policyVersion, j.action, j.status,
-  j.created_at AS createdAt, j.finished_at AS finishedAt
-`;
-
-const rotationJobMembership = `
-  FROM Folder_Rotation_Job AS j
-  INNER JOIN Folder_Membership AS m ON m.folder_id = j.folder_id
-`;
-
-const rotationCanRetrySql = `CASE WHEN j.status = 'FAILED' AND m.role = 'OWNER' THEN
-  j.policy_version = (SELECT MAX(p.policy_version) FROM Folder_Policy AS p WHERE p.folder_id = j.folder_id)
-  AND NOT EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS op WHERE op.folder_id = j.folder_id)
-ELSE 0 END`;
-
 function toEntry({ role, status, ...folder }) {
   return { folder, membership: { role, status } };
 }
 
-async function writeMemberChange(connection, { folderId, ownerId, action, target }) {
-  if (action === 'ADD_MEMBER') {
-    await connection.execute(
-      'INSERT INTO Folder_Membership (folder_id, user_id, role, granted_by) VALUES (?, ?, ?, ?)',
-      [folderId, target.userId, target.role, ownerId],
-    );
-    return true;
-  }
-  const filter = " WHERE folder_id = ? AND membership_id = ? AND status = 'ACTIVE' AND role <> 'OWNER'";
-  const [result] = action === 'CHANGE_ROLE'
-    ? await connection.execute('UPDATE Folder_Membership SET role = ?' + filter, [target.role, folderId, target.membershipId])
-    : await connection.execute(
-      "UPDATE Folder_Membership SET status = 'REVOKED', revoked_by = ?, revoked_at = CURRENT_TIMESTAMP" + filter,
-      [ownerId, folderId, target.membershipId],
-    );
-  return result.affectedRows === 1;
+function folderCryptoQuery(folderQuery) {
+  return `
+    SELECT detail.*, ${effectiveRotationStatusSql} AS rotationStatus,
+           COALESCE(j.lease_expires_at <= UTC_TIMESTAMP(3), 1) AS leaseExpired,
+           ${rotationAwaitingOwnerSql} AS awaitingOwner,
+           EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS op WHERE op.folder_id = detail.folderId) AS deleting
+    FROM (
+      SELECT folder.*,
+             (SELECT MAX(p.policy_version) FROM Folder_Policy AS p
+              WHERE p.folder_id = folder.folderId) AS policyVersion,
+             (SELECT COUNT(DISTINCT fm_all.user_id) FROM Folder_Membership AS fm_all
+              WHERE fm_all.folder_id = folder.folderId AND fm_all.status = 'ACTIVE') AS memberCount
+      FROM (${folderQuery}) AS folder
+    ) AS detail
+    LEFT JOIN Folder_Rotation_Job AS j
+      ON j.rotation_id = ${latestRotationIdSql('detail.folderId', 'detail.policyVersion')}
+  `;
 }
 
-async function commitMemberChange(connection, input) {
-  const { ownerId, folderId, membershipId, action, policyContextId, ownerSignature, signingKeyId, verifyFolderPolicy, queueFolderRotation } = input;
-  // Serialize folder policy changes with context creation.
-  await connection.execute('SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR UPDATE', [folderId]);
-  const [[owner]] = await connection.execute(
-    "SELECT CAST(membership_id AS CHAR) AS membershipId FROM Folder_Membership WHERE folder_id = ? AND user_id = ? AND role = 'OWNER' AND status = 'ACTIVE' FOR UPDATE",
-    [folderId, ownerId],
-  );
-  if (!owner) return { code: 'FORBIDDEN' };
-
-  const [[stored]] = await connection.execute(`
-    SELECT payload, consumed_at AS consumedAt, expires_at <= UTC_TIMESTAMP(3) AS expired
-    FROM Folder_Policy_Context
-    WHERE context_id = ? AND folder_id = ? AND owner_membership_id = ? FOR UPDATE
-  `, [policyContextId, folderId, owner.membershipId]);
-  if (!stored || stored.consumedAt || Number(stored.expired)) return { code: 'POLICY_CONTEXT_INVALID' };
-  const context = typeof stored.payload === 'string' ? JSON.parse(stored.payload) : stored.payload;
-  if (context.action !== action || context.target.membershipId !== membershipId) {
-    return { code: 'POLICY_CONTEXT_MISMATCH' };
-  }
-  const [[policy]] = await connection.execute(
-    'SELECT MAX(policy_version) AS version FROM Folder_Policy WHERE folder_id = ?', [folderId],
-  );
-  if (Number(policy.version) !== context.expectedPolicyVersion) return { code: 'POLICY_CONTEXT_STALE' };
-
-  // Verify the signature over the stored context using the active, account-bound key.
-  // For ADD_MEMBER the verifier also checks the target account and both active keys.
-  const verified = await verifyFolderPolicy({ connection, ownerId, context, ownerSignature, signingKeyId });
-  if (verified !== true) {
-    return { code: verified?.code ?? 'INVALID_SIGNATURE' };
-  }
-
-  const updated = await writeMemberChange(connection, { folderId, ownerId, action, target: context.target });
-  if (!updated) return { code: 'INVALID_MEMBERSHIP_CHANGE' };
-  const policyVersion = context.proposedPolicy.policyVersion;
-  await connection.execute(
-    'INSERT INTO Folder_Policy (folder_id, policy_version, signed_policy) VALUES (?, ?, ?)',
-    [folderId, policyVersion, JSON.stringify({ context, ownerSignature, signingKeyId })],
-  );
-  const [consumed] = await connection.execute(`
-    UPDATE Folder_Policy_Context SET consumed_at = UTC_TIMESTAMP(3)
-    WHERE context_id = ? AND consumed_at IS NULL AND expires_at > UTC_TIMESTAMP(3)
-  `, [policyContextId]);
-  if (consumed.affectedRows !== 1) return { code: 'POLICY_CONTEXT_INVALID' };
-  // The queue must write the job and transition the folder on this connection.
-  const rotationId = await queueFolderRotation({ connection, folderId, policyVersion, ownerId, action });
-  if (!rotationId) throw new Error('Folder rotation was not queued');
-  return { policyVersion, rotationId };
+function toCryptoEntry({ rotationStatus, leaseExpired, awaitingOwner, memberCount, deleting, ...folder }) {
+  const entry = toEntry({
+    ...folder,
+    ...(memberCount != null ? { memberCount: Number(memberCount) } : {}),
+    cryptoState: folder.policyVersion !== undefined && !(Number(folder.policyVersion) > 0)
+      ? 'FAILED' : folderCryptoState(rotationStatus, leaseExpired, awaitingOwner),
+  });
+  entry.readyForUpload = isFolderReady({ policyVersion: folder.policyVersion, rotationStatus, deleting });
+  return entry;
 }
 
 async function beginFolderDeletion(connection, ownerId, folderId) {
@@ -114,7 +62,7 @@ async function beginFolderDeletion(connection, ownerId, folderId) {
 
   const [[owner]] = await connection.execute(`
     SELECT membership_id FROM Folder_Membership
-    WHERE folder_id = ? AND user_id = ? AND role = 'OWNER' AND status = 'ACTIVE'
+    WHERE folder_id = ? AND user_id = ? AND role ${rolePredicateSql('deleteFolder')} AND status = 'ACTIVE'
     FOR UPDATE
   `, [folderId, ownerId]);
   if (!owner) return { code: 'FORBIDDEN' };
@@ -158,7 +106,7 @@ function createMysqlFolderRepository(pool) {
       await connection.beginTransaction();
       // Lock the folder and active membership until the authorized write finishes.
       const [[row]] = await connection.execute(findFolderQuery + ' FOR UPDATE', [userId, folderId]);
-      if (!row || !allowedRoles.includes(row.role)) {
+      if (!hasFolderPermission(row, 'renameFolder') || !allowedRoles.includes(row.role)) {
         await connection.rollback();
         return null;
       }
@@ -192,103 +140,31 @@ function createMysqlFolderRepository(pool) {
   }
 
   return {
+    ...createSessionCoordinator(pool),
+    ...createRotationJobs(pool, runFolderTransaction),
+
     deleteForOwner(ownerId, folderId) {
       return runFolderTransaction((connection) => beginFolderDeletion(connection, ownerId, folderId));
     },
 
     async findDeletionOperationForUser(userId, operationId) {
       const [[operation]] = await pool.execute(`
-        SELECT operation_id AS operationId, folder_id AS folderId, status, created_at AS createdAt
+        SELECT operation_id AS operationId, folder_id AS folderId, status, created_at AS createdAt,
+               COALESCE(updated_at, created_at) AS updatedAt, attempt_count AS attemptCount, next_retry_at AS nextRetryAt
         FROM Folder_Deletion_Operation WHERE operation_id = ? AND requested_by = ?
       `, [operationId, userId]);
       return operation ?? null;
     },
 
-    async applyMemberChange(input) {
-      const connection = await pool.getConnection();
-      try {
-        await connection.beginTransaction();
-        const result = await commitMemberChange(connection, input);
-        if (result.code) await connection.rollback();
-        else await connection.commit();
-        return result;
-      } catch (error) {
-        await connection.rollback();
-        throw error;
-      } finally {
-        connection.release();
-      }
+    applyMemberChange(input) {
+      return runFolderTransaction((connection) => commitMemberChange(connection, input));
     },
 
-    async createPolicyContext(ownerId, folderId, action, target) {
-      const connection = await pool.getConnection();
-      try {
-        await connection.beginTransaction();
-        const [[folder]] = await connection.execute(
-          'SELECT folder_id FROM Treatment_Folder WHERE folder_id = ? FOR UPDATE', [folderId],
-        );
-        const [members] = folder ? await connection.execute(`
-          SELECT CAST(membership_id AS CHAR) AS membershipId, CAST(user_id AS CHAR) AS userId, role
-          FROM Folder_Membership WHERE folder_id = ? AND status = 'ACTIVE' ORDER BY user_id FOR UPDATE
-        `, [folderId]) : [[]];
-        const owner = members.find((member) => member.userId === String(ownerId) && member.role === 'OWNER');
-        if (!owner) {
-          await connection.rollback();
-          return { code: 'FORBIDDEN' };
-        }
-        const [[policy]] = await connection.execute(
-          'SELECT MAX(policy_version) AS version FROM Folder_Policy WHERE folder_id = ?', [folderId],
-        );
-        const expectedPolicyVersion = Number(policy.version);
-        if (!expectedPolicyVersion || expectedPolicyVersion === 4294967295) {
-          await connection.rollback();
-          return { code: 'POLICY_NOT_READY' };
-        }
-
-        const member = members.find((entry) => entry.membershipId === target.membershipId);
-        const proposedMembers = members.map(({ userId, role }) => ({ userId, role }));
-        if (action === 'ADD_MEMBER') {
-          if (members.some((entry) => entry.userId === target.userId)) {
-            await connection.rollback();
-            return { code: 'MEMBER_ALREADY_ACTIVE' };
-          }
-          proposedMembers.push({ userId: target.userId, role: target.role });
-        } else {
-          if (!member || member.role === 'OWNER' || member.role === target.role) {
-            await connection.rollback();
-            return { code: 'INVALID_MEMBERSHIP_CHANGE' };
-          }
-          const index = proposedMembers.findIndex((entry) => entry.userId === member.userId);
-          if (action === 'CHANGE_ROLE') proposedMembers[index].role = target.role;
-          else proposedMembers.splice(index, 1);
-        }
-
-        const context = {
-          contextId: randomUUID(),
-          folderId,
-          ownerId: owner.userId,
-          action,
-          target,
-          expectedPolicyVersion,
-          nonce: randomBytes(16).toString('hex'),
-          expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-          proposedPolicy: { policyVersion: expectedPolicyVersion + 1, members: proposedMembers },
-        };
-        await connection.execute(
-          'INSERT INTO Folder_Policy_Context (context_id, folder_id, owner_membership_id, payload, expires_at) VALUES (?, ?, ?, ?, ?)',
-          [context.contextId, folderId, owner.membershipId, JSON.stringify(context), context.expiresAt.slice(0, -1).replace('T', ' ')],
-        );
-        await connection.commit();
-        return context;
-      } catch (error) {
-        await connection.rollback();
-        throw error;
-      } finally {
-        connection.release();
-      }
+    createPolicyContext(ownerId, folderId, action, target) {
+      return runFolderTransaction((connection) => createPolicyContext(connection, ownerId, folderId, action, target));
     },
 
-    async createForOwner({ folder, ownerId, signedPolicy, verifyInitialFolderPolicy }) {
+    async createForOwner({ folder, ownerId, signedPolicy, verifyInitialFolderPolicy, description = null }) {
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
@@ -302,8 +178,8 @@ function createMysqlFolderRepository(pool) {
 
         try {
           await connection.execute(
-            'INSERT INTO Treatment_Folder (folder_id, folder_name, patient_ref, episode_ref) VALUES (?, ?, ?, ?)',
-            [folder.folderId, folder.name, folder.patientRef, folder.treatmentReference],
+            'INSERT INTO Treatment_Folder (folder_id, folder_name, patient_ref, episode_ref, description) VALUES (?, ?, ?, ?, ?)',
+            [folder.folderId, folder.name, folder.patientRef, folder.treatmentReference, description],
           );
         } catch (error) {
           if (error.code !== 'ER_DUP_ENTRY') throw error;
@@ -332,106 +208,15 @@ function createMysqlFolderRepository(pool) {
 
     async listForUser(userId) {
       const [rows] = await pool.execute(
-        memberFoldersQuery + ' ORDER BY f.updated_at DESC, f.folder_id',
+        folderCryptoQuery(memberFoldersQuery) + ' ORDER BY detail.updatedAt DESC, detail.folderId',
         [userId],
       );
-      return rows.map(toEntry);
+      return rows.map(toCryptoEntry);
     },
 
     async findForUser(userId, folderId) {
-      const [[row]] = await pool.execute(`
-        SELECT detail.*, j.status AS rotationStatus,
-               COALESCE(j.lease_expires_at <= UTC_TIMESTAMP(3), 1) AS leaseExpired,
-               ${rotationAwaitingOwnerSql} AS awaitingOwner,
-               EXISTS (SELECT 1 FROM Folder_Deletion_Operation AS o WHERE o.folder_id = detail.folderId) AS deleting
-        FROM (
-          SELECT folder.*,
-                 (SELECT MAX(p.policy_version) FROM Folder_Policy AS p
-                  WHERE p.folder_id = folder.folderId) AS policyVersion
-          FROM (${findFolderQuery}) AS folder
-        ) AS detail
-        LEFT JOIN Folder_Rotation_Job AS j
-          ON j.folder_id = detail.folderId AND j.policy_version = detail.policyVersion
-      `, [userId, folderId]);
-      if (!row) return null;
-      const { rotationStatus, leaseExpired, awaitingOwner, deleting, ...detail } = row;
-      return {
-        ...toEntry({ ...detail, cryptoState: folderCryptoState(rotationStatus, leaseExpired, awaitingOwner) }),
-        readyForUpload: isFolderReady({ policyVersion: detail.policyVersion, rotationStatus, deleting }),
-      };
-    },
-
-    async findPolicyForUser(userId, folderId, policyVersion) {
-      const [[row]] = await pool.execute(`
-        SELECT p.policy_version AS policyVersion, p.signed_policy AS signedPolicy
-        FROM Folder_Membership AS m
-        LEFT JOIN Folder_Policy AS p ON p.folder_id = m.folder_id AND p.policy_version = ?
-        WHERE m.folder_id = ? AND m.user_id = ? AND m.status = 'ACTIVE'
-      `, [policyVersion, folderId, userId]);
-      if (!row) return { code: 'FORBIDDEN' };
-      if (row.policyVersion === null) return { code: 'POLICY_NOT_FOUND' };
-
-      const stored = typeof row.signedPolicy === 'string' ? JSON.parse(row.signedPolicy) : row.signedPolicy;
-      const signedPolicy = row.policyVersion === 1
-        ? { payload: stored.payload, signature: stored.signature }
-        : { context: stored.context, ownerSignature: stored.ownerSignature };
-      return { folderId, policyVersion: row.policyVersion, signedPolicy };
-    },
-
-    async findRotationForUser(userId, rotationId, { includeProgress = false } = {}) {
-      const [[job]] = await pool.execute(`
-        SELECT ${rotationJobColumns}, j.generation,
-               ${rotationCanRetrySql} AS canRetry,
-               j.executor_id = m.user_id AS isExecutor,
-               j.lease_expires_at > UTC_TIMESTAMP(3) AS leaseActive
-        ${rotationJobMembership}
-        WHERE j.rotation_id = ? AND m.user_id = ?
-          AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
-      `, [rotationId, userId]);
-      if (!job) return null;
-      const { isExecutor, leaseActive, generation, canRetry, ...details } = job;
-      if (details.status === 'FAILED') details.canRetry = Number(canRetry) === 1;
-      if (!includeProgress) return details;
-      const canClaim = ['PENDING', 'WAITING_FOR_CLIENT'].includes(details.status)
-        || (details.status === 'IN_PROGRESS' && (!Number(leaseActive) || Number(isExecutor) === 1));
-      return { ...details, generation, canClaim };
-    },
-
-    async listRotationsForUser(userId, page) {
-      const pageSize = 50;
-      const [jobs] = await pool.query(`
-        SELECT ${rotationJobColumns},
-               ${rotationAwaitingOwnerSql} AS awaitingOwner,
-               ${rotationCanRetrySql} AS canRetry,
-               CASE WHEN j.status IN ('PENDING', 'WAITING_FOR_CLIENT')
-                      OR (j.status = 'IN_PROGRESS' AND
-                          (j.executor_id = m.user_id OR j.lease_expires_at IS NULL
-                           OR j.lease_expires_at <= UTC_TIMESTAMP(3)))
-                    THEN 1 ELSE 0 END AS canAttemptClaim
-        ${rotationJobMembership}
-        WHERE m.user_id = ? AND m.status = 'ACTIVE' AND m.role IN ('OWNER', 'EDITOR')
-        ORDER BY j.created_at DESC, j.rotation_id DESC
-        LIMIT ? OFFSET ?
-      `, [userId, pageSize + 1, (page - 1) * pageSize]);
-      return {
-        rotations: jobs.slice(0, pageSize).map(({ canAttemptClaim, awaitingOwner, canRetry, ...job }) => ({
-          ...job,
-          status: Number(awaitingOwner) === 1 ? 'WAITING_FOR_OWNER' : job.status,
-          canClaim: Number(awaitingOwner) !== 1 && Number(canAttemptClaim) === 1 ? null : false,
-          ...(job.status === 'FAILED' && { canRetry: Number(canRetry) === 1 }),
-        })),
-        nextPage: jobs.length > pageSize ? page + 1 : null,
-      };
-    },
-
-    claimRotationForUser(userId, rotationId, canReadRotationSources) {
-      return runFolderTransaction((connection) => claimRotation(connection, userId, rotationId, canReadRotationSources));
-    },
-
-    renewRotationLeaseForUser(userId, rotationId, generation, canReadRotationSources) {
-      return runFolderTransaction(
-        (connection) => renewRotationLease(connection, userId, rotationId, generation, canReadRotationSources),
-      );
+      const [[row]] = await pool.execute(folderCryptoQuery(findFolderQuery), [userId, folderId]);
+      return row ? toCryptoEntry(row) : null;
     },
 
     async listMembersForUser(userId, folderId) {
@@ -448,7 +233,7 @@ function createMysqlFolderRepository(pool) {
           AND EXISTS (
             SELECT 1 FROM Folder_Membership AS requester
             WHERE requester.folder_id = member.folder_id
-              AND requester.user_id = ? AND requester.status = 'ACTIVE'
+              AND requester.user_id = ? AND requester.status = 'ACTIVE' AND requester.role ${rolePredicateSql('read')}
           )
         ORDER BY member.membership_id
       `, [folderId, userId]);
@@ -459,24 +244,74 @@ function createMysqlFolderRepository(pool) {
       const [rows] = await pool.execute(`
         WITH visible_folders AS (${memberFoldersQuery}),
         counts AS (
-          SELECT f.folderId, f.name, f.treatmentReference, f.updatedAt, f.role,
-                 COUNT(d.document_id) AS documentCount
+          SELECT f.folderId, f.name, f.patientRef, f.treatmentReference, f.updatedAt, f.role,
+                 COUNT(d.document_id) AS documentCount,
+                 (SELECT COUNT(DISTINCT fm_all.user_id) FROM Folder_Membership AS fm_all
+                  WHERE fm_all.folder_id = f.folderId AND fm_all.status = 'ACTIVE') AS memberCount
           FROM visible_folders AS f
           LEFT JOIN Document AS d ON d.folder_id = f.folderId
-          GROUP BY f.folderId, f.name, f.treatmentReference, f.updatedAt, f.role
+          GROUP BY f.folderId, f.name, f.patientRef, f.treatmentReference, f.updatedAt, f.role
         )
         SELECT counts.*, COUNT(*) OVER () AS totalFolders,
-               SUM(documentCount) OVER () AS totalDocuments
+               SUM(documentCount) OVER () AS totalDocuments,
+               SUM(CASE WHEN role = 'OWNER' THEN 1 ELSE 0 END) OVER () AS ownedCount,
+               SUM(CASE WHEN role = 'EDITOR' THEN 1 ELSE 0 END) OVER () AS editorCount,
+               SUM(CASE WHEN role = 'VIEWER' THEN 1 ELSE 0 END) OVER () AS viewerCount
         FROM counts
         ORDER BY updatedAt DESC, folderId
         LIMIT 5
       `, [userId]);
+
+      const [docRows] = await pool.execute(`
+        SELECT d.document_id AS documentId,
+               d.folder_id AS folderId,
+               f.folder_name AS folderName,
+               f.patient_ref AS patientRef,
+               f.episode_ref AS treatmentReference,
+               d.document_name AS documentName,
+               d.category,
+               dv.version_number AS currentVersionNumber,
+               COALESCE(u_ver.full_name, u_orig.full_name) AS uploadedByName,
+               d.updated_at AS updatedAt
+        FROM Document AS d
+        INNER JOIN Treatment_Folder AS f ON f.folder_id = d.folder_id
+        INNER JOIN Folder_Membership AS m
+          ON m.folder_id = d.folder_id AND m.user_id = ? AND m.status = 'ACTIVE'
+        LEFT JOIN Document_Version AS dv ON dv.version_id = d.current_version_id
+        LEFT JOIN \`User\` AS u_ver ON u_ver.user_id = dv.created_by
+        LEFT JOIN \`User\` AS u_orig ON u_orig.user_id = d.original_uploader_id
+        WHERE NOT EXISTS (
+          SELECT 1 FROM Folder_Deletion_Operation AS op WHERE op.folder_id = d.folder_id
+        )
+        ORDER BY d.updated_at DESC, d.document_id DESC
+        LIMIT 6
+      `, [userId]);
+
       return {
         folderCount: Number(rows[0]?.totalFolders ?? 0),
         documentCount: Number(rows[0]?.totalDocuments ?? 0),
-        recentFolders: rows.map(({ totalFolders, totalDocuments, documentCount, ...folder }) => ({
+        ownedCount: Number(rows[0]?.ownedCount ?? 0),
+        editorCount: Number(rows[0]?.editorCount ?? 0),
+        viewerCount: Number(rows[0]?.viewerCount ?? 0),
+        recentFolders: rows.map(({
+          totalFolders, totalDocuments, ownedCount, editorCount, viewerCount, documentCount, memberCount, ...folder
+        }) => ({
           ...folder,
           documentCount: Number(documentCount),
+          ...(memberCount != null ? { memberCount: Number(memberCount) } : {}),
+        })),
+        recentDocuments: docRows.map((doc) => ({
+          documentId: doc.documentId,
+          folderId: doc.folderId,
+          folderName: doc.folderName,
+          folderCode: doc.folderId ? String(doc.folderId).slice(0, 8) : null,
+          patientRef: doc.patientRef ?? null,
+          treatmentReference: doc.treatmentReference ?? null,
+          documentName: doc.documentName,
+          category: doc.category,
+          currentVersionNumber: doc.currentVersionNumber == null ? 1 : Number(doc.currentVersionNumber),
+          uploadedByName: doc.uploadedByName ?? null,
+          updatedAt: doc.updatedAt,
         })),
       };
     },

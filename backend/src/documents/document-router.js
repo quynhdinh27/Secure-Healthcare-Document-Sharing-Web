@@ -83,6 +83,7 @@ function createDocumentRouter({
   documentRepository,
   objectStorage,
   auditService = null,
+  clinicalRepository = null,
   uploadBudget = null,
   maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
   maxConcurrentUploadsPerUser = 2,
@@ -297,6 +298,28 @@ function createDocumentRouter({
         details: { versionNumber: result.versionNumber ?? result.currentVersionNumber ?? null },
         ipAddress: request.ip ?? null,
       });
+      if (typeof clinicalRepository?.notifyFolderMembers === 'function') {
+        const targetFolderId = result.folderId ?? request.params.folderId ?? upload.manifest.folderId ?? null;
+        const actor = request.user.fullName || 'A colleague';
+        const docName = result.documentName || upload.documentName || 'Clinical document';
+        const versionNum = result.versionNumber ?? result.currentVersionNumber;
+        if (targetFolderId) {
+          clinicalRepository.notifyFolderMembers({
+            folderId: targetFolderId,
+            excludeUserId: request.user.id,
+            actorUserId: request.user.id,
+            actorName: actor,
+            eventType: purpose === 'NEW_DOCUMENT' ? 'DOCUMENT_UPLOADED' : 'DOCUMENT_VERSION_ADDED',
+            title: purpose === 'NEW_DOCUMENT'
+              ? `New document uploaded: ${docName}`
+              : `New version uploaded: ${docName}`,
+            detail: purpose === 'NEW_DOCUMENT'
+              ? `${actor} uploaded a clinical record.`
+              : `${actor} uploaded version ${versionNum ?? ''}.`.trim(),
+            documentId: result.documentId,
+          }).catch(() => {});
+        }
+      }
       response.location('/api/v1/documents/' + result.documentId);
       return sendResult(response, result, 201);
     };

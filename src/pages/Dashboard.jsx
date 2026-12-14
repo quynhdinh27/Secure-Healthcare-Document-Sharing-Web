@@ -1,96 +1,262 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api/endpoints';
-import { listActiveRotations } from '../services/rotation';
-import { KEYS_CHANGED_EVENT } from '../services/vault';
+import { nFolder, nNotification } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
-import { getDeviceAccess, SECURITY_ACTION } from '../components/deviceAccess';
-import { Async, Button, Notice, PageHeader, RoleBadge, Table } from '../components/ui';
-import { fmtDate } from '../utils/format';
+import { Icon } from '../components/Icons';
+import { useToast } from '../components/Providers';
+import { Async, Button } from '../components/ui';
+import { RecentDocuments } from '../components/RecentDocuments';
+import { FolderRow } from '../components/FolderBrowser';
+import { Initials } from '../components/MedKey';
+import { fmtDateTime } from '../utils/format';
 import { useAsync } from '../utils/hooks';
-
-const deviceMessage = {
-  NOT_SET_UP: 'Set up this browser before opening or uploading encrypted files.',
-  MISSING_LOCAL: 'Restore your access with the recovery passphrase you saved when setting up MedShare.',
-  UNAVAILABLE: 'MedShare couldn’t check whether this device is ready.',
-};
+import { emitNotificationsChanged, subscribeNotifications } from '../utils/notificationsBus';
 
 export default function Dashboard() {
   const { user } = useAuth();
   const nav = useNavigate();
+  const toast = useToast();
+  const [notifBusy, setNotifBusy] = useState(false);
+
+  const notifSeqRef = useRef(0);
+  const notifAbortRef = useRef(null);
+  const activeUserRef = useRef(user?.id ?? null);
+  activeUserRef.current = user?.id ?? null;
+
+  const [notifs, setNotifs] = useState({ loading: true, error: null, data: null });
+
   const sum = useAsync(() => api.getDashboardSummary(), [user.id]);
-  const device = useAsync(() => getDeviceAccess(user.id), [user.id]);
-  const jobs = useAsync(listActiveRotations, [user.id]);
-  const pendingFolderCount = new Set(jobs.data?.map((job) => job.folderId)).size;
-  const readiness = device.data;
-  const ready = readiness === 'READY';
+
+  const loadNotifs = useCallback(async () => {
+    const reqUserId = activeUserRef.current;
+    notifAbortRef.current?.abort();
+    notifAbortRef.current = null;
+    if (!reqUserId) {
+      setNotifs({ loading: false, error: null, data: { items: [], unreadCount: 0 } });
+      return;
+    }
+    const ctrl = new AbortController();
+    notifAbortRef.current = ctrl;
+    const seq = ++notifSeqRef.current;
+    setNotifs((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const res = await api.listNotifications({ limit: 6 }, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || notifSeqRef.current !== seq || activeUserRef.current !== reqUserId) return;
+      setNotifs({
+        loading: false,
+        error: null,
+        data: {
+          items: (res?.notifications ?? []).map(nNotification),
+          unreadCount: Number(res?.unreadCount ?? 0),
+        },
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+      if (notifSeqRef.current !== seq || activeUserRef.current !== reqUserId) return;
+      setNotifs((prev) => ({ ...prev, loading: false, error: err }));
+    }
+  }, []);
 
   useEffect(() => {
-    window.addEventListener(KEYS_CHANGED_EVENT, device.reload);
-    return () => window.removeEventListener(KEYS_CHANGED_EVENT, device.reload);
-  }, [device.reload]);
+    notifSeqRef.current += 1;
+    notifAbortRef.current?.abort();
+    notifAbortRef.current = null;
+    setNotifBusy(false);
+    setNotifs({ loading: true, error: null, data: null });
+    loadNotifs();
+    return () => {
+      notifAbortRef.current?.abort();
+      notifAbortRef.current = null;
+    };
+  }, [user.id, loadNotifs]);
+
+  useEffect(() => subscribeNotifications(() => {
+    loadNotifs();
+  }), [loadNotifs]);
+
+  const recentFolders = (sum.data?.recentFolders ?? []).slice(0, 5);
+  const unreadCount = notifs.data?.unreadCount ?? 0;
+  const notifItems = notifs.data?.items ?? [];
+
+  function metricValue(state, value) {
+    if (state.loading && !state.data) return '…';
+    if (state.error) return '—';
+    return value ?? 0;
+  }
+
+  async function markOneRead(item, e) {
+    if (e) e.stopPropagation();
+    if (item.isRead) return;
+    const reqUserId = activeUserRef.current;
+    notifSeqRef.current += 1;
+    notifAbortRef.current?.abort();
+    notifAbortRef.current = null;
+    setNotifs((prev) => (prev.data ? {
+      ...prev,
+      data: {
+        items: prev.data.items.map((x) => (x.id === item.id ? { ...x, isRead: true } : x)),
+        unreadCount: Math.max(0, prev.data.unreadCount - 1),
+      },
+    } : prev));
+    try {
+      await api.markNotificationRead(item.id);
+      if (activeUserRef.current !== reqUserId) return;
+      emitNotificationsChanged({ action: 'read', notificationId: item.id });
+    } catch (err) {
+      if (activeUserRef.current !== reqUserId) return;
+      toast(err?.message || 'Could not mark notification as read.', 'error');
+      loadNotifs();
+    }
+  }
+
+  async function markAllRead() {
+    if (notifBusy || unreadCount === 0) return;
+    const reqUserId = activeUserRef.current;
+    notifSeqRef.current += 1;
+    notifAbortRef.current?.abort();
+    notifAbortRef.current = null;
+    setNotifBusy(true);
+    try {
+      await api.markAllNotificationsRead();
+      if (activeUserRef.current !== reqUserId) return;
+      setNotifs((prev) => (prev.data ? {
+        ...prev,
+        data: {
+          items: prev.data.items.map((x) => ({ ...x, isRead: true })),
+          unreadCount: 0,
+        },
+      } : prev));
+      emitNotificationsChanged({ action: 'read-all' });
+    } catch (err) {
+      if (activeUserRef.current !== reqUserId) return;
+      toast(err?.message || 'Could not mark notifications as read.', 'error');
+      loadNotifs();
+    } finally {
+      if (activeUserRef.current === reqUserId) {
+        setNotifBusy(false);
+      }
+    }
+  }
+
+  function openNotification(item) {
+    // R2-06: Navigate immediately on selection; mark-read runs in the background so a slow
+    // acknowledgement can never redirect the clinician back to an earlier patient's chart.
+    if (!item.isRead) {
+      void markOneRead(item);
+    }
+    if (item.folderId && item.documentId) {
+      nav(`/folders/${item.folderId}/documents/${item.documentId}`);
+    } else if (item.folderId) {
+      nav(`/folders/${item.folderId}`);
+    }
+  }
 
   return (
     <>
-      <PageHeader title="Dashboard" sub={`Welcome back, ${user.name}.`}>
-        {user.isAdmin && <Button variant="primary" to="/admin/accounts">Open admin console</Button>}
-        {!user.isAdmin && ready && <Button variant="primary" to="/folders">Browse folders</Button>}
-      </PageHeader>
-
-      {!user.isAdmin && deviceMessage[readiness] && (
-        <Notice tone="warn" action={readiness === 'UNAVAILABLE'
-          ? <Button variant="primary" onClick={device.reload} disabled={device.loading}>Check again</Button>
-          : <Button variant="primary" to="/security">{SECURITY_ACTION[readiness]}</Button>}>
-          {deviceMessage[readiness]}
-        </Notice>
-      )}
-
-      <section aria-labelledby="recent-folders">
-        <h2 id="recent-folders" className="section-title">Recently updated folders</h2>
-        <Async state={sum}>
-          {(s) => (
-            <>
-              <Table
-                caption="Recently updated treatment folders"
-                compact
-                rowKey={(r) => r.folderId}
-                rows={s.recentFolders ?? []}
-                onRowClick={(r) => nav(`/folders/${r.folderId}`)}
-                empty={{
-                  title: 'No treatment folders yet',
-                  description: 'Folders shared with your account will appear here.',
-                  action: !user.isAdmin && ready && <Button to="/folders" state={{ create: true }}>Create treatment folder</Button>,
-                }}
-                columns={[
-                  {
-                    key: 'name', label: 'Treatment folder', width: '56%', wrap: true,
-                    render: (r) => (
-                      <>
-                        <Link className="tbl-link" to={`/folders/${r.folderId}`}>{r.name}</Link>
-                        {(r.treatmentReference || r.reference) && <div className="muted-note mono">{r.treatmentReference || r.reference}</div>}
-                      </>
-                    ),
-                  },
-                  { key: 'role', label: 'Your role', width: '16%', wrap: true, render: (r) => <RoleBadge role={r.role} /> },
-                  { key: 'updatedAt', label: 'Last updated', width: '28%', wrap: true, render: (r) => fmtDate(r.updatedAt) },
-                ]}
-              />
-              <p className="tbl-foot">{s.folderCount ?? 0} accessible folders · {s.documentCount ?? 0} documents{s.activityCount != null && ` · ${s.activityCount} recent events`}</p>
-            </>
-          )}
-        </Async>
+      <header className="mk-welcome">
+        <h1>Welcome, {user.name}</h1>
+        <p>
+          {notifs.loading && !notifs.data ? 'Checking for updates…' : notifs.error
+            ? 'Unable to load team updates.'
+            : unreadCount ? `You have ${unreadCount} unread update${unreadCount === 1 ? '' : 's'} from your care team.`
+              : 'You’re up to date with your care team.'}
+        </p>
+      </header>
+      <div className="mk-overview">
+        <aside className="home-side" aria-labelledby="recent-updates-h">
+          <section className="worklist-panel">
+            <div className="panel-head">
+              <h2 id="recent-updates-h">Team updates</h2>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  className="linkbtn linkbtn--compact"
+                  disabled={notifBusy}
+                  onClick={markAllRead}
+                >
+                  {notifBusy ? 'Marking…' : 'Mark all read'}
+                </button>
+              )}
+            </div>
+            <Async state={{ ...notifs, reload: loadNotifs }}>
+              {() => (
+                notifItems.length === 0 ? (
+                  <div className="updates-empty">No recent updates.</div>
+                ) : (
+                  <ul className="updates-list">
+                    {notifItems.map((item) => (
+                      <li key={item.id} className={`updates-row${item.isRead ? '' : ' is-unread'}`}>
+                        <button
+                          type="button"
+                          className="updates-row__main"
+                          onClick={() => openNotification(item)}
+                        >
+                          {item.actorName ? <Initials name={item.actorName} /> : <Icon name="bell" />}
+                          <span className="updates-row__copy">
+                            <strong>{item.title}</strong>
+                            {item.detail && <span className="updates-row__detail">{item.detail}</span>}
+                            <span className="updates-row__time tabular">{fmtDateTime(item.createdAt)}</span>
+                          </span>
+                        </button>
+                        {!item.isRead && (
+                          <button
+                            type="button"
+                            className="linkbtn linkbtn--compact updates-row__mark"
+                            onClick={(e) => markOneRead(item, e)}
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )
+              )}
+            </Async>
+          </section>
+        </aside>
+        <section aria-labelledby="recent-folders-h" className="worklist-panel">
+          <div className="panel-head">
+            <h2 id="recent-folders-h">Recent folders</h2>
+            <Link className="linkbtn linkbtn--compact" to="/folders">View all <Icon name="chevron-right" size={15} /></Link>
+          </div>
+          <Async state={sum}>
+            {() => (
+              <div className="mk-recent-folders">
+                {recentFolders.length ? recentFolders.map((f) => (
+                  <FolderRow key={f.folderId} folder={nFolder(f)} recent />
+                )) : <p className="muted">No treatment folders yet</p>}
+                <Button variant="primary" size="sm" to="/folders" state={{ create: true }}>
+                  <Icon name="plus" size={16} /> New folder
+                </Button>
+              </div>
+            )}
+          </Async>
+        </section>
+      </div>
+      <section className="metric-strip" aria-label="Workspace summary">
+        <Link to="/folders" className="metric-cell">
+          <span className="metric-cell__label">Assigned folders</span>
+          <strong className="metric-cell__val tabular">{metricValue(sum, sum.data?.folderCount)}</strong>
+        </Link>
+        <Link to="/folders" className="metric-cell">
+          <span className="metric-cell__label">Documents</span>
+          <strong className="metric-cell__val tabular">{metricValue(sum, sum.data?.documentCount)}</strong>
+        </Link>
+        <Link to="/folders?role=OWNER" className="metric-cell">
+          <span className="metric-cell__label">Owned folders</span>
+          <strong className="metric-cell__val tabular">
+            {metricValue(sum, sum.data?.ownedCount ?? recentFolders.filter((f) => f.role === 'OWNER').length)}
+          </strong>
+        </Link>
+        <div className="metric-cell metric-cell--static">
+          <span className="metric-cell__label">Unread updates</span>
+          <strong className="metric-cell__val tabular">{metricValue(notifs, unreadCount)}</strong>
+        </div>
       </section>
 
-      {jobs.error && (
-        <Notice tone="warn" action={<Button size="sm" onClick={jobs.reload}>Try again</Button>}>
-          Pending document key updates couldn’t be checked.
-        </Notice>
-      )}
-      {pendingFolderCount > 0 && (
-        <Notice tone="warn" action={<Button size="sm" to="/security/rotation-audit">View updates</Button>}>
-          Document access is paused in {pendingFolderCount} treatment {pendingFolderCount === 1 ? 'folder' : 'folders'} where you are an Owner or Editor.
-        </Notice>
-      )}
+      <RecentDocuments summary={sum} />
     </>
   );
 }

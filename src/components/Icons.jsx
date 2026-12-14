@@ -77,6 +77,16 @@ export function Icon({ name, size = 18, className = '', ...rest }) {
       return <svg {...props}><circle cx="12" cy="12" r="9" /><path d="M12 7.5V12l3 2" /></svg>;
     case 'admin':
       return <svg {...props}><circle cx="12" cy="8" r="3.5" /><path d="M5 19.5a7 7 0 0 1 14 0" /><path d="M18 5l1.5 1.5L22 4" /></svg>;
+    case 'bell':
+      return <svg {...props}><path d="M18 8.5a6 6 0 0 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5" /><path d="M10.2 19a2 2 0 0 0 3.6 0" /></svg>;
+    case 'message':
+      return <svg {...props}><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10l-4.5 3.5V16.5H6.5a2 2 0 0 1-2-2v-8z" /></svg>;
+    case 'columns':
+      return <svg {...props}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M12 4.5v15" /></svg>;
+    case 'swap':
+      return <svg {...props}><path d="M7 7h12M15 3.5L19 7l-4 3.5" /><path d="M17 17H5M9 13.5L5 17l4 3.5" /></svg>;
+    case 'bar-chart':
+      return <svg {...props}><path d="M4 20h16" /><rect x="6" y="12" width="3" height="8" rx="0.7" /><rect x="11" y="7" width="3" height="13" rx="0.7" /><rect x="16" y="10" width="3" height="10" rx="0.7" /></svg>;
     default:
       return null;
   }

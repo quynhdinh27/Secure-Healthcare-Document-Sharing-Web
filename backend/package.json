@@ -10,7 +10,9 @@
     "seed": "node scripts/seed.cjs",
     "cert:signing": "node scripts/signing-certificates.cjs",
     "seed:users": "node scripts/seed-users.cjs",
+    "rename:demo-users": "node scripts/rename-demo-users.cjs",
     "dev:complete-rotations": "node scripts/dev-complete-rotations.cjs",
+    "smoke:kmdm": "node scripts/smoke-kmdm.cjs",
     "smoke:documents": "node scripts/smoke-documents.cjs"
   },
   "keywords": [],

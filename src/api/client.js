@@ -1,3 +1,4 @@
+import { clearSessionKeys } from '../crypto/keys/storage.js';
 import { ApiError } from './errors.js';
 
 export const USE_MOCK = import.meta.env?.VITE_USE_MOCK === 'true';
@@ -14,6 +15,7 @@ export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
 export const setCsrfToken = (token) => { csrfToken = token || null; };
 export const clearClientAuthState = () => {
   authEpoch += 1;
+  clearSessionKeys();
   csrfToken = null;
   csrfInFlight = null;
   try {
@@ -71,25 +73,36 @@ async function loadCsrf(force = false, signal = undefined) {
 }
 
 /**
- * request(method, path, { query, body, raw, headers, signal, isActive, authEpoch })
+ * request(method, path, { query, body, raw, headers, signal, isActive, authEpoch, sessionEndedMessage })
  *  - body: object (JSON) hoặc FormData (multipart)
  *  - raw: 'blob' | 'response' để lấy dữ liệu nhị phân / multipart
  *  - isActive: optional guard checked again before dispatch after a CSRF refresh
  *  - authEpoch: optional session epoch pin; aborts before sending if session changed
  */
-export async function request(method, path, { query, body, raw, headers, signal, isActive = () => true, authEpoch: pinnedEpoch } = {}) {
+export async function request(method, path, { query, body, raw, headers, signal, isActive = () => true, authEpoch: pinnedEpoch, sessionEndedMessage } = {}) {
   const active = () => !signal?.aborted && (pinnedEpoch == null || pinnedEpoch === authEpoch) && isActive();
   if (!active()) throw abortError();
   if (USE_MOCK) {
     const { mockHandle } = await import('./mock.js');
-    const out = await mockHandle(method, path, { query, body, headers, isActive: active });
-    if (!active()) throw abortError();
-    return out;
+    const epoch = authEpoch;
+    try {
+      const out = await mockHandle(method, path, { query, body, headers, isActive: active });
+      if (!active()) throw abortError();
+      if (path === '/auth/login' || path === '/auth/logout') clearClientAuthState();
+      return out;
+    } catch (error) {
+      if (error.status === 401 && error.code === 'UNAUTHENTICATED'
+        && path !== '/auth/me' && active() && epoch === authEpoch) {
+        clearClientAuthState();
+        onUnauthorized(sessionEndedMessage);
+      }
+      throw error;
+    }
   }
-  return doFetch(method, path, { query, body, raw, headers, signal, isActive }, true, pinnedEpoch ?? authEpoch, pinnedEpoch != null);
+  return doFetch(method, path, { query, body, raw, headers, signal, isActive, sessionEndedMessage }, true, pinnedEpoch ?? authEpoch, pinnedEpoch != null);
 }
 
-async function doFetch(method, path, { query, body, raw, headers: extra, signal, isActive }, canRetry, reqEpoch, isPinned = false) {
+async function doFetch(method, path, { query, body, raw, headers: extra, signal, isActive, sessionEndedMessage }, canRetry, reqEpoch, isPinned = false) {
   const isAuthTransition = path === '/auth/login' || path === '/auth/logout';
   const checkStale = () => {
     if (signal?.aborted || !isActive() || (isPinned && !isAuthTransition && authEpoch !== reqEpoch)) {
@@ -120,17 +133,14 @@ async function doFetch(method, path, { query, body, raw, headers: extra, signal,
       checkStale();
       return blob;
     }
+    if (path === '/auth/logout') clearClientAuthState();
     if (res.status === 204) return null;
     const isJson = (res.headers.get('content-type') || '').includes('json');
     const data = isJson ? await res.json() : await res.text();
     checkStale();
-    if (path === '/auth/login' && data?.csrfToken) {
-      authEpoch += 1;
-      csrfToken = data.csrfToken;
-      csrfInFlight = null;
-    }
-    if (path === '/auth/logout') {
+    if (path === '/auth/login') {
       clearClientAuthState();
+      setCsrfToken(data?.csrfToken);
     }
     const maxBytesHeader = res.headers.get('x-max-upload-bytes');
     if (maxBytesHeader && data && typeof data === 'object' && !Array.isArray(data)) {
@@ -145,14 +155,14 @@ async function doFetch(method, path, { query, body, raw, headers: extra, signal,
   if (res.status === 403 && /csrf/i.test(err.code || err.message) && canRetry && authEpoch === reqEpoch) {
     await loadCsrf(true, signal);
     if (signal?.aborted || authEpoch !== reqEpoch) throw isPinned ? abortError() : err;
-    return doFetch(method, path, { query, body, raw, headers: extra, signal, isActive }, false, reqEpoch, isPinned);
+    return doFetch(method, path, { query, body, raw, headers: extra, signal, isActive, sessionEndedMessage }, false, reqEpoch, isPinned);
   }
   const isCredentialOrBootstrapCheck = path.startsWith('/auth/login')
     || path === '/auth/me'
     || (path.startsWith('/auth/reauthenticate') && err.code !== 'UNAUTHENTICATED');
   if (res.status === 401 && !isCredentialOrBootstrapCheck && !signal?.aborted && authEpoch === reqEpoch) {
     clearClientAuthState();
-    onUnauthorized(reqEpoch);
+    onUnauthorized(sessionEndedMessage);
   }
   if (isPinned && authEpoch !== reqEpoch) {
     throw abortError();

@@ -9,6 +9,7 @@ import {
   canonicalRsaJwkFingerprint,
   openBackendDocument,
   prepareBackendUpload,
+  verifyRecipientSetAgainstSignedPolicy,
   signBackendInitialFolderPolicy,
   signBackendPolicyContext,
   signBackendRotationCommit,
@@ -23,8 +24,8 @@ import {
 
 const require = createRequire(import.meta.url);
 const { createApp } = require('../backend/src/server.js');
-const { createFolderPolicyVerifiers } = require('../backend/src/kmdm/policy/folder-policy-signatures.js');
-const { verifyDocumentUpload, verifyManifestSignature } = require('../backend/src/kmdm/verification/document-manifest.js');
+const { createFolderPolicyVerifiers } = require('../backend/src/kmdm/policy-signatures.js');
+const { verifyDocumentUpload, verifyManifestSignature } = require('../backend/src/kmdm/manifest.js');
 
 async function startServer(app, t) {
   const server = app.listen(0, '127.0.0.1');
@@ -169,7 +170,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   await saveLocalKey(ownerId, encKeyId, encPair.privateKey);
   const signer = { userId: ownerId, keyId: signKeyId, privateKey: signPair.privateKey };
 
-  // 1. Folder initial policy & membership policy signatures verified by backend/src/kmdm/policy/folder-policy-signatures.js
+  // 1. Folder initial policy & membership policy signatures verified by backend/src/kmdm/policy-signatures.js
   const verifiers = createFolderPolicyVerifiers({
     async lookupActiveSigningKey() { return signPubJwk; },
     async canReceiveFolderKeys() { return true; },
@@ -193,7 +194,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   const ownerSignature = await signBackendPolicyContext({ context: policyContext, signer, signingKeyId: signKeyId });
   assert.equal(await verifiers.verifyFolderPolicy({ connection: null, ownerId, context: policyContext, ownerSignature, signingKeyId: signKeyId }), true);
 
-  // 2. Document upload prepared by FE verified by backend/src/kmdm/verification/document-manifest.js
+  // 2. Document upload prepared by FE verified by backend/src/kmdm/manifest.js
   //    Also proves client verifies ECDSA signature on signed folder policy, exact RSA-3072 profile,
   //    recipient fingerprints, and refuses rogue recipient injection!
   const docId = randomUUID();
@@ -216,6 +217,31 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     signerKeyId: signKeyId,
     recipients: [{ userId: ownerId, membershipId: '10', keyId: encKeyId, fingerprint: encFingerprint, publicKeyJwk: encPubJwk }],
   };
+  const eligible = {
+    folderId, policyVersion: 2, recipients: context.recipients,
+    policyResponse: {
+      folderId, policyVersion: 2, signedPolicy: { context: policyContext, ownerSignature, signingKeyId: signKeyId },
+      ownerSigningKeys, disabledRecipientUserIds: ['3'],
+    },
+  };
+  await verifyRecipientSetAgainstSignedPolicy(eligible);
+  await assert.rejects(verifyRecipientSetAgainstSignedPolicy({
+    ...eligible, policyResponse: { ...eligible.policyResponse, ownerSigningKeys: [{ ...ownerSigningKeys[0], keyId: randomUUID() }] },
+  }), /owner signing public key/);
+  const legacySignature = await signBackendPolicyContext({ context: policyContext, signer });
+  await verifyRecipientSetAgainstSignedPolicy({
+    ...eligible, policyResponse: { ...eligible.policyResponse, signedPolicy: { context: policyContext, ownerSignature: legacySignature } },
+  });
+  await assert.rejects(
+    verifyRecipientSetAgainstSignedPolicy({ ...eligible, policyResponse: { ...eligible.policyResponse, disabledRecipientUserIds: [] } }),
+    /recipient set count/,
+  );
+  await assert.rejects(
+    verifyRecipientSetAgainstSignedPolicy({
+      ...eligible, recipients: [{ ...context.recipients[0], userId: '3' }],
+    }),
+    /do not match the eligible members/,
+  );
   const plain = new TextEncoder().encode('Patient lab report PDF bytes');
 
   // Rejects tampered/forged ECDSA signature on folder policy (Codex Round 2 HIGH #1)

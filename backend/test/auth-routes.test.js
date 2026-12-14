@@ -1,16 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { once } = require('node:events');
+const { createAppFetch } = require('./helpers/app-fetch');
 const { createApp } = require('../src/server');
 const { createInMemoryAuditRepository } = require('../src/audit/in-memory-audit-repository');
 const { createAuditService } = require('../src/audit/audit-service');
-
-async function startServer(app, t) {
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  return `http://127.0.0.1:${server.address().port}`;
-}
 
 function extractCookies(response, jar = new Map()) {
   for (const header of response.headers.getSetCookie()) {
@@ -31,7 +24,7 @@ function cookieHeader(jar) {
   return [...jar.entries()].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
 }
 
-test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, folder deletion TTL, logout, and audit redaction', async (t) => {
+test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, folder deletion TTL, logout, and audit redaction', async () => {
   const auditRepo = createInMemoryAuditRepository();
   const auditService = createAuditService({ auditRepository: auditRepo });
   const deletedFolders = [];
@@ -82,17 +75,17 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
     },
   });
 
-  const base = await startServer(app, t);
+  const request = createAppFetch(app);
   const jar = new Map();
 
   // No public self-signup
-  const regRes = await fetch(`${base}/api/v1/auth/register`, { method: 'POST' });
+  const regRes = await request('/api/v1/auth/register', { method: 'POST' });
   assert.equal(regRes.status, 404);
-  const signupRes = await fetch(`${base}/api/v1/auth/signup`, { method: 'POST' });
+  const signupRes = await request('/api/v1/auth/signup', { method: 'POST' });
   assert.equal(signupRes.status, 404);
 
   // Unauthenticated mutation without CSRF must return 401 UNAUTHENTICATED before 403 CSRF_INVALID
-  const unauthReauth = await fetch(`${base}/api/v1/auth/reauthenticate`, {
+  const unauthReauth = await request('/api/v1/auth/reauthenticate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'Doc1Password!' }),
@@ -100,14 +93,14 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(unauthReauth.status, 401);
   assert.equal((await unauthReauth.json()).code, 'UNAUTHENTICATED');
 
-  const unauthFolderDelete = await fetch(`${base}/api/v1/folders/11111111-1111-1111-1111-111111111111`, {
+  const unauthFolderDelete = await request('/api/v1/folders/11111111-1111-1111-1111-111111111111', {
     method: 'DELETE',
   });
   assert.equal(unauthFolderDelete.status, 401);
   assert.equal((await unauthFolderDelete.json()).code, 'UNAUTHENTICATED');
 
   // Fetch CSRF token
-  const csrfRes = await fetch(`${base}/api/v1/auth/csrf`);
+  const csrfRes = await request('/api/v1/auth/csrf');
   assert.equal(csrfRes.status, 200);
   assert.equal(csrfRes.headers.get('cache-control'), 'no-store');
   const csrfSetCookies = csrfRes.headers.getSetCookie();
@@ -117,7 +110,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.ok(typeof csrfToken === 'string' && csrfToken.length >= 32);
 
   // Login fails without or with unequal-length CSRF (never 500 RangeError)
-  const shortCsrfRes = await fetch(`${base}/api/v1/auth/login`, {
+  const shortCsrfRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -130,7 +123,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal((await shortCsrfRes.json()).code, 'CSRF_INVALID');
 
   // Express 5 invalid JSON & missing Content-Type / array body guards
-  const badJsonRes = await fetch(`${base}/api/v1/auth/login`, {
+  const badJsonRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -142,7 +135,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(badJsonRes.status, 400);
   assert.equal((await badJsonRes.json()).code, 'INVALID_JSON');
 
-  const arrayBodyRes = await fetch(`${base}/api/v1/auth/login`, {
+  const arrayBodyRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -154,7 +147,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(arrayBodyRes.status, 400);
   assert.equal((await arrayBodyRes.json()).code, 'VALIDATION_ERROR');
 
-  const noContentTypeRes = await fetch(`${base}/api/v1/auth/login`, {
+  const noContentTypeRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       cookie: cookieHeader(jar),
@@ -166,7 +159,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal((await noContentTypeRes.json()).code, 'VALIDATION_ERROR');
 
   // Cross-account password isolation & null passwordHash & disabled account
-  const wrongPassRes = await fetch(`${base}/api/v1/auth/login`, {
+  const wrongPassRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -178,7 +171,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(wrongPassRes.status, 401);
   assert.equal((await wrongPassRes.json()).code, 'INVALID_CREDENTIALS');
 
-  const nullPassRes = await fetch(`${base}/api/v1/auth/login`, {
+  const nullPassRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -189,7 +182,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   });
   assert.equal(nullPassRes.status, 401);
 
-  const disabledRes = await fetch(`${base}/api/v1/auth/login`, {
+  const disabledRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -202,7 +195,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal((await disabledRes.json()).code, 'ACCOUNT_DISABLED');
 
   // Valid login with oversized User-Agent (>255) succeeds cleanly
-  const loginRes = await fetch(`${base}/api/v1/auth/login`, {
+  const loginRes = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -223,7 +216,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(loginBody.user.passwordHash, undefined);
 
   // GET /api/v1/auth/me
-  const meRes = await fetch(`${base}/api/v1/auth/me`, {
+  const meRes = await request('/api/v1/auth/me', {
     headers: { cookie: cookieHeader(jar) },
   });
   assert.equal(meRes.status, 200);
@@ -233,7 +226,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(meBody.user.passwordHash, undefined);
 
   // Folder deletion requires reauthentication before succeeding
-  const preReauthDelete = await fetch(`${base}/api/v1/folders/11111111-1111-1111-1111-111111111111`, {
+  const preReauthDelete = await request('/api/v1/folders/11111111-1111-1111-1111-111111111111', {
     method: 'DELETE',
     headers: {
       cookie: cookieHeader(jar),
@@ -244,7 +237,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.deepEqual(await preReauthDelete.json(), { code: 'REAUTHENTICATION_REQUIRED' });
 
   // Wrong password on reauthenticate
-  const badReauth = await fetch(`${base}/api/v1/auth/reauthenticate`, {
+  const badReauth = await request('/api/v1/auth/reauthenticate', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -256,7 +249,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(badReauth.status, 401);
 
   // Valid reauthenticate using pre-login reused csrfToken
-  const okReauth = await fetch(`${base}/api/v1/auth/reauthenticate`, {
+  const okReauth = await request('/api/v1/auth/reauthenticate', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -271,7 +264,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.ok(reauthBody.reauthExpiresAt.endsWith('Z'));
 
   // Folder deletion now succeeds within TTL
-  const okDelete = await fetch(`${base}/api/v1/folders/11111111-1111-1111-1111-111111111111`, {
+  const okDelete = await request('/api/v1/folders/11111111-1111-1111-1111-111111111111', {
     method: 'DELETE',
     headers: {
       cookie: cookieHeader(jar),
@@ -283,7 +276,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
 
   // Wait for reauth TTL expiry -> rejected again
   await new Promise((resolve) => setTimeout(resolve, 110));
-  const expiredReauthDelete = await fetch(`${base}/api/v1/folders/22222222-2222-2222-2222-222222222222`, {
+  const expiredReauthDelete = await request('/api/v1/folders/22222222-2222-2222-2222-222222222222', {
     method: 'DELETE',
     headers: {
       cookie: cookieHeader(jar),
@@ -294,7 +287,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.deepEqual(await expiredReauthDelete.json(), { code: 'REAUTHENTICATION_REQUIRED' });
 
   // Logout succeeds and clears cookie; second logout is idempotent
-  const logoutRes = await fetch(`${base}/api/v1/auth/logout`, {
+  const logoutRes = await request('/api/v1/auth/logout', {
     method: 'POST',
     headers: {
       cookie: cookieHeader(jar),
@@ -306,12 +299,12 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   const logoutCookies = logoutRes.headers.getSetCookie();
   assert.ok(logoutCookies.some((c) => c.startsWith('medshare_sid=;') && c.includes('Max-Age=0') && c.includes('HttpOnly') && c.includes('; Secure')));
 
-  const meAfterLogout = await fetch(`${base}/api/v1/auth/me`, {
+  const meAfterLogout = await request('/api/v1/auth/me', {
     headers: { cookie: cookieHeader(jar) },
   });
   assert.equal(meAfterLogout.status, 401);
 
-  const secondLogout = await fetch(`${base}/api/v1/auth/logout`, {
+  const secondLogout = await request('/api/v1/auth/logout', {
     method: 'POST',
     headers: {
       cookie: cookieHeader(jar),
@@ -330,7 +323,7 @@ test('Auth routes: CSRF pre-login reuse, cookies, login, me, reauthenticate, fol
   assert.equal(serializedAudits.includes('passwordHash'), false);
 });
 
-test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_reason, and authEnabled=false disables auth routes', async (t) => {
+test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_reason, and authEnabled=false disables auth routes', async () => {
   const app = createApp({
     cookieSecure: false,
     seedUsers: [
@@ -351,14 +344,14 @@ test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_rea
       },
     ],
   });
-  const base = await startServer(app, t);
+  const request = createAppFetch(app);
 
-  const csrfRes = await fetch(`${base}/api/v1/auth/csrf`);
+  const csrfRes = await request('/api/v1/auth/csrf');
   assert.equal(csrfRes.headers.getSetCookie().some((c) => c.includes('; Secure')), false);
   const jar = extractCookies(csrfRes);
   const { csrfToken } = await csrfRes.json();
 
-  const staffLogin = await fetch(`${base}/api/v1/auth/login`, {
+  const staffLogin = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrfToken },
     body: JSON.stringify({ email: 'staff@hospital.local', password: 'StaffPassword!' }),
@@ -369,17 +362,17 @@ test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_rea
   const staffUser = (await staffLogin.json()).user;
 
   // Admin disables staff -> revokes session with ACCOUNT_DISABLED
-  const adminCsrfRes = await fetch(`${base}/api/v1/auth/csrf`);
+  const adminCsrfRes = await request('/api/v1/auth/csrf');
   const adminJar = extractCookies(adminCsrfRes);
   const adminCsrf = (await adminCsrfRes.json()).csrfToken;
-  const adminLogin = await fetch(`${base}/api/v1/auth/login`, {
+  const adminLogin = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie: cookieHeader(adminJar), 'x-csrf-token': adminCsrf },
     body: JSON.stringify({ email: 'admin@hospital.local', password: 'AdminPassword!' }),
   });
   extractCookies(adminLogin, adminJar);
 
-  const disableRes = await fetch(`${base}/api/v1/admin/users/${staffUser.userId}/status`, {
+  const disableRes = await request(`/api/v1/admin/users/${staffUser.userId}/status`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', cookie: cookieHeader(adminJar), 'x-csrf-token': adminCsrf },
     body: JSON.stringify({ accountStatus: 'DISABLED' }),
@@ -387,7 +380,7 @@ test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_rea
   assert.equal(disableRes.status, 200);
 
   // Disabled user's subsequent logout succeeds idempotently
-  const staffLogout = await fetch(`${base}/api/v1/auth/logout`, {
+  const staffLogout = await request('/api/v1/auth/logout', {
     method: 'POST',
     headers: { cookie: cookieHeader(staffJar), 'x-csrf-token': csrfToken },
   });
@@ -396,9 +389,9 @@ test('cookieSecure=false omits Secure flag, logout preserves forensic revoke_rea
 
   // authEnabled: false app
   const noAuthApp = createApp({ authEnabled: false });
-  const noAuthBase = await startServer(noAuthApp, t);
-  const live = await fetch(`${noAuthBase}/health/live`);
+  const noAuthRequest = createAppFetch(noAuthApp);
+  const live = await noAuthRequest('/health/live');
   assert.equal(live.status, 200);
-  const authCsrf = await fetch(`${noAuthBase}/api/v1/auth/csrf`);
+  const authCsrf = await noAuthRequest('/api/v1/auth/csrf');
   assert.equal(authCsrf.status, 404);
 });

@@ -1,0 +1,29 @@
+# Linux only. The DB runs next to the host's Node service.
+name: medkey-local
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MYSQL_DATABASE: medkey_local
+      MYSQL_USER: medkey_local
+      MYSQL_PASSWORD: ${MEDKEY_DB_PASSWORD:?missing local DB password}
+      MYSQL_ROOT_PASSWORD: ${MEDKEY_DB_ROOT_PASSWORD:?missing local root password}
+    command:
+      - --bind-address=127.0.0.1
+      - --port=33306
+      - --mysqlx=OFF
+      - --default-time-zone=+00:00
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -P 33306 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -Nse 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+      start_period: 10s
+volumes:
+  mysql-data:

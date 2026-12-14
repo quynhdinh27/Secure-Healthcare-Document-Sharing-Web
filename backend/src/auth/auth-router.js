@@ -2,6 +2,7 @@ const express = require('express');
 const {
   SESSION_COOKIE_NAME,
   parseCookies,
+  readDeviceCookie,
   serializeSessionCookie,
   serializeClearSessionCookie,
   serializeCsrfCookie,
@@ -58,6 +59,7 @@ function createAuthRouter({
       csrfToken,
       ipAddress: request.ip,
       userAgent: request.get('user-agent'),
+      deviceCookie: readDeviceCookie(request.get('cookie')),
     });
 
     response.append('Set-Cookie', serializeSessionCookie(result.sessionToken, { maxAgeSeconds, cookieSecure }));

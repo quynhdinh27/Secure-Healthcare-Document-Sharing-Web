@@ -1,29 +1,41 @@
 function createMysqlSessionRepository(pool) {
   return {
-    async createSession({ sessionId, userId, tokenHash, csrfTokenHash, ttlMs, ipAddress = null, userAgent = null }) {
+    async createSession({
+      sessionId, userId, tokenHash, csrfTokenHash, ttlMs, ipAddress = null, userAgent = null,
+      expectedPasswordHash, deviceTokenHash = null,
+    }) {
       const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
       const clippedUa = userAgent == null ? null : String(userAgent).slice(0, 255);
       const ttlMicroseconds = Math.max(1000, Math.floor(Number(ttlMs) * 1000));
 
-      await pool.execute(
-        `INSERT INTO User_Session (
-           session_id, user_id, token_hash, csrf_token_hash,
-           reauthenticated_at, expires_at, ip_address, user_agent,
-           created_at, last_seen_at
-         ) VALUES (?, ?, ?, ?, NULL, TIMESTAMPADD(MICROSECOND, ?, UTC_TIMESTAMP(3)), ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`,
-        [sessionId, userId, tokenHash, csrfTokenHash, ttlMicroseconds, clippedIp, clippedUa],
-      );
+      // Password reset and device revocation take the same account lock.
+      return withLockedSessionUser(pool, userId, async (connection, user) => {
+        if (user?.accountStatus !== 'ACTIVE'
+            || (expectedPasswordHash !== undefined && user.passwordHash !== expectedPasswordHash)) return null;
 
-      return {
-        sessionId,
-        userId: String(userId),
-      };
+        const deviceId = await findDeviceByToken(connection, userId, deviceTokenHash);
+        await connection.execute(
+          `INSERT INTO User_Session (
+             session_id, user_id, token_hash, csrf_token_hash,
+             reauthenticated_at, expires_at, ip_address, user_agent, device_id,
+             created_at, last_seen_at
+           ) VALUES (?, ?, ?, ?, NULL, TIMESTAMPADD(MICROSECOND, ?, UTC_TIMESTAMP(3)), ?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`,
+          [sessionId, userId, tokenHash, csrfTokenHash, ttlMicroseconds, clippedIp, clippedUa, deviceId],
+        );
+        if (deviceId) {
+          await connection.execute(
+            'UPDATE User_Device SET last_active_at = UTC_TIMESTAMP(3) WHERE device_id = ?', [deviceId],
+          );
+        }
+        return { sessionId, userId: String(userId) };
+      });
     },
 
     async findActiveSessionWithUserByTokenHash(tokenHash) {
       const [rows] = await pool.execute(
         `SELECT
            s.session_id AS sessionId,
+           s.device_id AS deviceId,
            CAST(s.user_id AS CHAR) AS userId,
            s.csrf_token_hash AS csrfTokenHash,
            DATE_FORMAT(s.reauthenticated_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS reauthenticatedAt,
@@ -54,6 +66,7 @@ function createMysqlSessionRepository(pool) {
       return {
         session: {
           sessionId: row.sessionId,
+          deviceId: row.deviceId ?? null,
           userId: String(row.userId),
           csrfTokenHash: row.csrfTokenHash,
           reauthenticatedAt: row.reauthenticatedAt ?? null,
@@ -77,14 +90,21 @@ function createMysqlSessionRepository(pool) {
       };
     },
 
-    async touchLastSeen(sessionId) {
+    async touchLastSeen(sessionId, { deviceId, userId } = {}) {
       const [result] = await pool.execute(
         `UPDATE User_Session
          SET last_seen_at = UTC_TIMESTAMP(3)
          WHERE session_id = ? AND revoked_at IS NULL`,
         [sessionId],
       );
-      return (result?.affectedRows ?? 0) === 1;
+      if (!result?.affectedRows) return false;
+      if (deviceId) {
+        await pool.execute(`
+          UPDATE User_Device SET last_active_at = UTC_TIMESTAMP(3)
+          WHERE device_id = ? AND user_id = ? AND revoked_at IS NULL
+        `, [deviceId, userId]);
+      }
+      return true;
     },
 
     async updateCsrfTokenHash(sessionId, csrfTokenHash) {
@@ -140,17 +160,46 @@ function createMysqlSessionRepository(pool) {
       };
     },
 
-    async revokeUserSessions(userId, reason, connection = null) {
-      const executor = connection ?? pool;
-      const [result] = await executor.execute(
-        `UPDATE User_Session
-         SET revoked_at = UTC_TIMESTAMP(3), revoke_reason = ?
-         WHERE user_id = ? AND revoked_at IS NULL`,
-        [reason, userId],
-      );
-      return result?.affectedRows ?? 0;
+    revokeUserSessions(userId, reason, connection = null) {
+      return revokeMysqlUserSessions(connection ?? pool, userId, reason);
     },
   };
 }
 
-module.exports = { createMysqlSessionRepository };
+async function withLockedSessionUser(pool, userId, operation) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[user]] = await connection.execute(`
+      SELECT account_status AS accountStatus, password_hash AS passwordHash FROM \`User\`
+      WHERE user_id = ? FOR UPDATE
+    `, [userId]);
+    const result = await operation(connection, user);
+    await connection.commit();
+    return result;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+async function findDeviceByToken(connection, userId, tokenHash) {
+  if (!tokenHash) return null;
+  const [[device]] = await connection.execute(`
+    SELECT device_id AS deviceId FROM User_Device
+    WHERE user_id = ? AND client_token_hash = ? AND revoked_at IS NULL FOR UPDATE
+  `, [userId, tokenHash]);
+  return device?.deviceId ?? null;
+}
+
+async function revokeMysqlUserSessions(connection, userId, reason) {
+  const [result] = await connection.execute(`
+    UPDATE User_Session SET revoked_at = UTC_TIMESTAMP(3), revoke_reason = ?
+    WHERE user_id = ? AND revoked_at IS NULL
+  `, [reason, userId]);
+  return result?.affectedRows ?? 0;
+}
+
+module.exports = { createMysqlSessionRepository, withLockedSessionUser, findDeviceByToken, revokeMysqlUserSessions };

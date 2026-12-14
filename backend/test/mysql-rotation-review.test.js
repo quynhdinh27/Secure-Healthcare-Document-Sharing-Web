@@ -1,33 +1,84 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
-const { IncomingMessage, ServerResponse } = require('node:http');
-const { Duplex } = require('node:stream');
 const { test } = require('node:test');
 const { CSRF_COOKIE_NAME, SESSION_COOKIE_NAME } = require('../src/auth/cookies');
 const { createMysqlFolderRepository } = require('../src/folders/mysql-folder-repository');
+const { queueMysqlFolderRotation } = require('../src/kmdm/rotations/mysql-folder-rotation-queue');
 const { createMysqlRotationRepository } = require('../src/kmdm/rotations/mysql-rotation-repository');
 const { createApp } = require('../src/server');
 const { createFakeMysql } = require('./helpers/fake-mysql');
 
-async function requestJson(app, method, url, headers = {}) {
-  const chunks = [];
-  const socket = new Duplex({
-    read() { this.push(null); },
-    write(chunk, _encoding, callback) { chunks.push(chunk); callback(); },
-  });
-  const request = Object.assign(new IncomingMessage(socket), { method, url, headers, httpVersionMajor: 1, httpVersionMinor: 1 });
-  const response = new ServerResponse(request);
-  response.assignSocket(socket);
-  const finished = once(response, 'finish');
-  app(request, response);
-  await finished;
-  const body = JSON.parse(Buffer.concat(chunks).toString().split('\r\n\r\n')[1]);
-  socket.destroy();
-  return { status: response.statusCode, body };
-}
+const { createAppFetch } = require('./helpers/app-fetch');
 
-test('the production retry route verifies CSRF and requeues only a failed current job for its active Owner', async () => {
+test('a disabled active member neither blocks a waiting rotation nor receives a new envelope', async () => {
+  const folderId = 'folder';
+  const members = [
+    { userId: '7', membershipId: '70', keyId: 'enc-7', accountStatus: 'ACTIVE', status: 'ACTIVE' },
+    { userId: '8', membershipId: '80', keyId: null, accountStatus: 'ACTIVE', status: 'ACTIVE' },
+  ];
+  const eligible = () => members.filter((member) => member.status === 'ACTIVE' && member.accountStatus === 'ACTIVE');
+  const job = { folderId, policyVersion: 1, role: 'OWNER', generation: 0 };
+  const leaseExpiresAt = '2026-12-01T06:05:00.000000Z';
+  let rotationId;
+  const { pool, connection } = createFakeMysql((sql, args) => {
+    if (sql.includes('AS missingKey')) {
+      assert.match(sql, /INNER JOIN `User` AS recipient ON recipient.user_id = fm.user_id AND recipient.account_status = 'ACTIVE'/);
+      assert.match(sql, /fm.status = 'ACTIVE' AND enc.key_id IS NULL/);
+      return [[{ hasDocuments: 1, missingKey: Number(eligible().some((member) => !member.keyId)) }]];
+    }
+    if (sql.startsWith('INSERT INTO Folder_Rotation_Job')) {
+      rotationId = args[0];
+      job.status = args[5];
+      return [{ affectedRows: 1 }];
+    }
+    if (sql.includes("SET status = 'CANCELLED'")) return [{ affectedRows: 0 }];
+    if (sql.startsWith('SELECT folder_id AS folderId')) return [[{ folderId }]];
+    if (sql.includes('FROM Treatment_Folder')) return [[{ folderId }]];
+    if (sql.includes('JOIN Folder_Membership AS m') && sql.endsWith('FOR UPDATE')) return [[job]];
+    if (sql.includes('JSON_ARRAYAGG')) {
+      assert.match(sql, /disabled.account_status = 'DISABLED'.*member.status = 'ACTIVE'/);
+      return [[{ policyVersion: 1, signedPolicy: {}, disabledRecipientUserIds: JSON.stringify(
+        members.filter((member) => member.status === 'ACTIVE' && member.accountStatus === 'DISABLED').map(({ userId }) => userId),
+      ) }]];
+    }
+    if (sql.includes('FROM Folder_Policy')) return [[{ version: job.policyVersion }]];
+    if (sql.includes('FROM Folder_Deletion_Operation')) return [[]];
+    if (sql.startsWith('SELECT rotation_id AS rotationId')) return [[{ rotationId }]];
+    if (sql.includes('generation = generation + 1')) {
+      Object.assign(job, { status: 'IN_PROGRESS', generation: 1, executorId: '7', leaseActive: 1 });
+      return [{ affectedRows: 1 }];
+    }
+    if (sql.startsWith('SELECT generation,')) return [[{ generation: job.generation, leaseExpiresAt }]];
+    if (sql.includes('FROM Folder_Membership AS m')) {
+      assert.match(sql, /INNER JOIN `User` AS u ON u.user_id = m.user_id AND u.account_status = 'ACTIVE' LEFT JOIN User_Key/);
+      assert.match(sql, /m.status = 'ACTIVE'.*FOR SHARE$/);
+      return [eligible().map(({ userId, membershipId, keyId }) => ({ userId, membershipId, keyId }))];
+    }
+    if (sql.includes("k.purpose = 'SIGNING'")) return [[{ keyId: 'sign-7' }]];
+    assert.match(sql, /ORDER BY v.version_id LIMIT \? FOR SHARE$/);
+    return [[{ itemId: 'source-version' }]];
+  });
+  await queueMysqlFolderRotation({ connection, folderId, policyVersion: 1, ownerId: '7', action: 'ADD_MEMBER' });
+  assert.equal(job.status, 'WAITING_FOR_KEY');
+
+  const folders = createMysqlFolderRepository(pool);
+  const claim = () => folders.claimRotationForUser('7', rotationId, async () => true);
+  assert.deepEqual(await claim(), { code: 'ROTATION_NOT_CLAIMABLE' });
+  members[1].accountStatus = 'DISABLED';
+  assert.equal((await claim()).status, 'IN_PROGRESS');
+
+  const rotations = createMysqlRotationRepository(pool);
+  assert.deepEqual((await folders.findPolicyForUser('7', folderId, 1)).disabledRecipientUserIds, ['8']);
+  const input = { userId: '7', rotationId, generation: 1, after: '' };
+  for (const keyId of [null, 'enc-8']) {
+    members[1].keyId = keyId;
+    const batch = await rotations.listItems(input);
+    assert.deepEqual(batch.recipients.map((recipient) => recipient.keyId), ['enc-7']);
+    assert.deepEqual(batch.items, [{ itemId: 'source-version' }]);
+  }
+});
+
+test('retry of a FAILED job requires CSRF, recent reauthentication and the current active Owner', async () => {
   const rotationId = '00000000-0000-0000-0000-000000000001';
   const folderId = '00000000-0000-0000-0000-000000000002';
   const retryUrl = `/api/v1/rotations/${rotationId}/retry`;
@@ -35,6 +86,7 @@ test('the production retry route verifies CSRF and requeues only a failed curren
   const job = { folderId, policyVersion: 2, generation: 3, status: 'FAILED', executorId: '8', leaseActive: 1 };
   const leaseExpiresAt = '2026-12-01T06:05:00.000000Z';
   let currentPolicy = job.policyVersion;
+  let latestRotationId = rotationId;
   let deleting = false;
   let writes = 0;
   const { events, pool } = createFakeMysql((sql, args) => {
@@ -56,11 +108,21 @@ test('the production retry route verifies CSRF and requeues only a failed curren
       assert.deepEqual(args, ['8', rotationId]);
       return [[{ ...job, role: 'EDITOR' }]];
     }
+    if (sql.startsWith('SELECT rotation_id AS rotationId')) {
+      assert.deepEqual(args, [folderId, currentPolicy]);
+      assert.match(sql, /ORDER BY created_at DESC, rotation_id DESC LIMIT 1 FOR SHARE/);
+      return [[{ rotationId: latestRotationId }]];
+    }
     if (sql.includes('FROM Folder_Policy')) return [[{ version: currentPolicy }]];
     if (sql.includes('FROM Folder_Deletion_Operation')) return [deleting ? [{ operation_id: 'op' }] : []];
+    if (sql.includes('INSERT INTO Pending_Object_Deletion') || sql.startsWith('DELETE ')) {
+      assert.deepEqual(args, [folderId, rotationId, job.generation]);
+      assert.match(sql, /r\.rotation_generation = \? AND r\.status = 'STAGED'/);
+      return [{ affectedRows: 0 }];
+    }
     if (sql.includes("SET status = 'PENDING'")) {
-      assert.deepEqual(args, [rotationId]);
-      assert.match(sql, /executor_id = NULL, lease_expires_at = NULL, finished_at = NULL WHERE rotation_id = \? AND status = 'FAILED'$/);
+      assert.deepEqual(args, [rotationId, job.generation, 'FAILED']);
+      assert.match(sql, /executor_id = NULL, lease_expires_at = NULL, finished_at = NULL WHERE rotation_id = \? AND generation = \? AND status = \?$/);
       assert.equal(job.status, 'FAILED');
       Object.assign(job, { status: 'PENDING', executorId: null, leaseActive: 0 });
       events.push('reset failed job');
@@ -81,10 +143,12 @@ test('the production retry route verifies CSRF and requeues only a failed curren
   const csrfToken = 'retry-csrf-token';
   const csrfTokenHash = createHash('sha256').update(csrfToken).digest('hex');
   const audit = [];
+  let recentReauth = false;
   const app = createApp({
     mysqlPool: pool,
     userService: {},
     authService: {
+      async verifyFolderDeletionReauth() { return recentReauth; },
       async verifySession(token) {
         if (!['7', '8', '9'].includes(token)) return null;
         return { user: { id: token, accountType: 'STAFF' }, session: { csrfTokenHash } };
@@ -92,10 +156,17 @@ test('the production retry route verifies CSRF and requeues only a failed curren
     },
     auditService: { async record(entry) { audit.push(entry); } },
   });
-  const post = (userId, token = csrfToken, url = retryUrl, cookieToken = csrfToken) => requestJson(app, 'POST', url, {
-    cookie: `${SESSION_COOKIE_NAME}=${userId}; ${CSRF_COOKIE_NAME}=${cookieToken}`,
-    ...(token && { 'x-csrf-token': token }),
-  });
+  const request = createAppFetch(app);
+  const post = async (userId, token = csrfToken, url = retryUrl, cookieToken = csrfToken) => {
+    const response = await request(url, {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=${userId}; ${CSRF_COOKIE_NAME}=${cookieToken}`,
+        ...(token && { 'x-csrf-token': token }),
+      },
+    });
+    return { status: response.status, body: await response.json() };
+  };
   const expectError = async (response, status, code) => {
     const result = await response;
     assert.equal(result.status, status);
@@ -106,12 +177,18 @@ test('the production retry route verifies CSRF and requeues only a failed curren
   await expectError(post('7', ''), 403, 'CSRF_INVALID');
   await expectError(post('7', 'wrong', retryUrl, 'wrong'), 403, 'CSRF_INVALID');
   await expectError(post('7', csrfToken, '/api/v1/rotations/invalid/retry'), 400, 'INVALID_ROTATION_ID');
+  await expectError(post('7'), 403, 'REAUTHENTICATION_REQUIRED');
+  await expectError(post('7', csrfToken, `/api/v1/key-rotations/${rotationId}/retry`), 403, 'REAUTHENTICATION_REQUIRED');
   assert.deepEqual(events, []);
+  recentReauth = true;
   await expectError(post('8'), 403, 'FORBIDDEN');
   await expectError(post('9'), 404, 'ROTATION_NOT_FOUND');
   currentPolicy += 1;
   await expectError(post('7'), 409, 'ROTATION_NOT_CURRENT');
   currentPolicy = job.policyVersion;
+  latestRotationId = 'newer-job-under-same-policy';
+  await expectError(post('7'), 409, 'ROTATION_NOT_CURRENT');
+  latestRotationId = rotationId;
   deleting = true;
   await expectError(post('7'), 409, 'ROTATION_NOT_CURRENT');
   deleting = false;
@@ -193,6 +270,7 @@ test('an expired prepared generation is protected from re-claim and renewable by
       if (sql.includes('JOIN Folder_Membership AS m') && sql.includes('FOR UPDATE')) {
         return [[{ ...job, role: args[1] === '7' ? 'OWNER' : 'EDITOR' }]];
       }
+      if (sql.includes('SELECT rotation_id AS rotationId')) return [[{ rotationId }]];
       if (sql.includes('FROM Folder_Policy')) return [[{ version: policyVersion }]];
       if (sql.includes('FROM Folder_Deletion_Operation')) return [[]];
       if (sql.includes('COUNT(r.revision_id)')) {
@@ -204,7 +282,10 @@ test('an expired prepared generation is protected from re-claim and renewable by
         assert.deepEqual(args, ['8', rotationId, generation]);
         return [stagedKeysCurrent ? [] : [{ obsoleteRevision: 'stale' }]];
       }
-      if (sql.includes('ownKeyId')) return [[{ revisionId: 'source', ownKeyId: sourceAvailable ? 'key' : null }]];
+      if (sql.includes('ownKeyId')) {
+        assert.match(sql, /k.status IN \('ACTIVE', 'RETIRED', 'COMPROMISED'\)/);
+        return [[{ revisionId: 'source', ownKeyId: sourceAvailable ? 'key' : null }]];
+      }
       if (sql.includes('UPDATE Folder_Rotation_Job')) {
         if (sql.includes('generation = generation + 1')) {
           assert.deepEqual(args, ['7', rotationId]);
