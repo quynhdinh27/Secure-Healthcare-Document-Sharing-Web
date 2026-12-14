@@ -10,6 +10,7 @@ function createAdminUsersRouter({
   authenticate,
   requireAdmin,
   requireCsrf,
+  verifyReauth,
 }) {
   const router = express.Router();
 
@@ -56,6 +57,21 @@ function createAdminUsersRouter({
   router.get('/:userId', async function getAdminUser(request, response) {
     const result = await userService.getAdminUser(request.params.userId);
     response.status(200).json(result);
+  });
+
+  router.post('/:userId/reset-password', async (request, response, next) => {
+    if (!await verifyReauth?.(request)) return response.status(403).json({ code: 'REAUTHENTICATION_REQUIRED' });
+    return next();
+  }, express.json(), async (request, response) => {
+    if (!isPlainObject(request.body)) {
+      throw validationError('Request body must be a JSON object.');
+    }
+    response.json(await userService.resetAdminUserPassword({
+      actorId: request.user.userId ?? request.user.id,
+      userId: request.params.userId,
+      newPassword: request.body.newPassword,
+      ipAddress: request.ip,
+    }));
   });
 
   router.patch('/:userId', express.json(), async function updateAdminUser(request, response) {

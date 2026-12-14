@@ -1,9 +1,14 @@
 import { Button, Modal } from './ui';
+import { Icon } from './Icons';
 
 export function ConfirmUnverifiedDownload({ result, onClose, returnFocusTo }) {
   return (
-    <Modal title="Save with limited verification?" lead="Review the verification result before saving this file to your device."
-      onClose={onClose} returnFocusTo={returnFocusTo}>
+    <Modal
+      title="Save with limited verification?"
+      lead="Review the status below before saving this file."
+      onClose={onClose}
+      returnFocusTo={returnFocusTo}
+    >
       <FileVerification result={result} />
       <div className="form-actions">
         <Button onClick={onClose} data-initial-focus>Cancel</Button>
@@ -24,55 +29,63 @@ export function classifyError(err) {
   if (err?.status === 403 || code === 'FORBIDDEN') return 'FORBIDDEN';
   if (err?.status === 404) return 'UNAVAILABLE';
   if (integrityCodes.has(code)) return 'INTEGRITY_ERROR';
-  if (/^This version is encrypted for a key that (?:isn’t|isn't) on this device\./i.test(message)) return 'MISSING_KEY';
+  if (/^(?:This version is encrypted for a key that (?:isn’t|isn't) on this device|Document access (?:is not active|is locked) on this browser|This document (?:version )?(?:cannot be opened|is unavailable) on this (?:browser|workstation))/i.test(message)) return 'MISSING_KEY';
   if (!err?.status && integrityMessage.test(message)) return 'INTEGRITY_ERROR';
   return 'OPEN_ERROR';
 }
 
-function verificationLabel(result) {
-  if (!result) return 'Not checked yet';
-  if (result.demo) return 'Demo file';
-  if (result.ok) return 'Verified on this device';
+export function verificationLabel(result) {
+  if (!result) return '';
+  if (result.demo) return 'Sample record';
+  if (result.ok && !result.partial && !result.legacy) return 'Verified';
   if (result.partial) return 'Verification incomplete';
   if (result.legacy) return 'Older file · limited verification';
   return {
-    MISSING_KEY: 'Restore access on this device',
-    ROTATING: 'Folder key update in progress',
-    INTEGRITY_ERROR: 'Integrity check failed',
+    MISSING_KEY: 'Unavailable on this workstation',
+    ROTATING: 'Folder access update in progress',
+    INTEGRITY_ERROR: 'File verification failed — access blocked',
     FORBIDDEN: 'Access denied',
-    UNAVAILABLE: 'This file is unavailable',
-  }[result.kind] ?? 'Couldn’t open this file';
+    UNAVAILABLE: 'File unavailable',
+  }[result.kind] ?? 'Could not open file';
 }
 
-export function FileVerification({ result, returnTo, technical = false }) {
-  const note = result?.partial
-    ? 'The original author’s signing key was unavailable.'
-    : result?.legacy
-      ? 'This older file has no signed author record.'
-      : result?.error;
-  const needsAttention = result && !result.ok && !result.demo;
-  const securityState = { returnTo };
+const STAFF_ERROR_NOTES = {
+  MISSING_KEY: 'This document is unavailable on this workstation. Restore document access in Account & workstations or use a previous workstation.',
+  ROTATING: 'Try again shortly once the folder access update finishes.',
+  INTEGRITY_ERROR: 'This file could not be verified and was blocked. Contact Hospital IT if this persists.',
+  FORBIDDEN: 'You do not have permission to open this file.',
+  UNAVAILABLE: 'This file is no longer available.',
+  OPEN_ERROR: 'Could not open this file right now. Please try again.',
+};
+
+export function staffFileErrorMessage(err, fallback = STAFF_ERROR_NOTES.OPEN_ERROR) {
+  const kind = classifyError(err);
+  return STAFF_ERROR_NOTES[kind] ?? fallback;
+}
+
+export function FileVerification({ result }) {
+  if (!result) return null;
+  const note = result.partial
+    ? 'Original author signature could not be checked.'
+    : result.legacy
+      ? 'This older file has limited verification metadata.'
+      : STAFF_ERROR_NOTES[result.kind] ?? STAFF_ERROR_NOTES.OPEN_ERROR;
+  const isError = (!result.ok || result.partial || result.legacy) && !result.demo;
+  const toneClass = result.ok && !result.partial && !result.legacy
+    ? 'file-status--ok'
+    : result.demo
+      ? 'file-status--info'
+      : result.kind === 'INTEGRITY_ERROR'
+        ? 'file-status--danger'
+        : 'file-status--warn';
+
   return (
-    <div className="file-verification">
-      <div aria-live="polite">
-        <strong className={needsAttention ? (result.kind === 'INTEGRITY_ERROR' ? 'text-danger' : 'text-warn') : undefined}>{verificationLabel(result)}</strong>
-        {note && <p className="muted-note">{note}</p>}
+    <div className={`file-verification ${toneClass}`} aria-live="polite">
+      <div className="file-verification__row">
+        <Icon name={result.ok && !result.partial && !result.legacy ? 'check' : result.kind === 'INTEGRITY_ERROR' ? 'x-circle' : result.demo ? 'file' : 'warn'} size={15} />
+        <strong>{verificationLabel(result)}</strong>
       </div>
-      {result?.kind === 'MISSING_KEY' && (
-        <Button size="sm" to="/security" state={securityState}>Open Security & keys</Button>
-      )}
-      {technical && (
-        <details className="technical">
-          <summary>Technical details</summary>
-          {result?.checks?.length ? (
-            <ul className="check-list">
-              {result.checks.map((check) => <li key={check.id}>{check.label} · {check.ok ? 'Passed' : 'Incomplete'}</li>)}
-            </ul>
-          ) : (
-            <p>MedShare checks the manifest signature, key envelope, and ciphertext hash when you open the file. It also checks the signed author record when that evidence is available.</p>
-          )}
-        </details>
-      )}
+      {isError && note && <p className="file-verification__note">{note}</p>}
     </div>
   );
 }

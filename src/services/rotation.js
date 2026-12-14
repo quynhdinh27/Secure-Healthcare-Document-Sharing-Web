@@ -2,6 +2,7 @@
 import { api } from '../api/endpoints';
 import { getAuthEpoch, USE_MOCK } from '../api/client';
 import { prepareRotationCommit, prepareRotationItem } from '../crypto';
+import { StagedVerificationError } from '../crypto/rotation/commit';
 import { canonicalBytes } from '../crypto/encoding';
 import {
   openBackendDocument,
@@ -54,6 +55,13 @@ export async function findFolderRotation(folderId, policyVersion) {
 
 export function retryFailedRotation(rotationId, { signal, authEpoch = getAuthEpoch(), isActive } = {}) {
   return api.retryRotation(rotationId, { signal, authEpoch, isActive });
+}
+
+export function rejectStagedRotation(failure, reason, { signal, authEpoch = getAuthEpoch(), isActive } = {}) {
+  return api.retryRotation(failure.rotationId, {
+    signal, authEpoch, isActive,
+    body: { generation: failure.generation, rejectedItemIds: [failure.itemId], reason: reason.trim() },
+  });
 }
 
 async function readMockBundle(response) {
@@ -143,7 +151,18 @@ async function openLiveRotationEvidence({
   assertActive(reqOpts.signal, reqOpts.authEpoch);
   const ciphertext = new Uint8Array(await blob.arrayBuffer());
   assertActive(reqOpts.signal, reqOpts.authEpoch);
-  const opened = await openBackendDocument({ evidence, ciphertext, userId, expected });
+  let opened;
+  try {
+    opened = await openBackendDocument({ evidence, ciphertext, userId, expected, rotationSource: !staged });
+  } catch (error) {
+    // Interruptions, missing local keys and unavailable storage do not condemn the prepared copy.
+    assertActive(reqOpts.signal, reqOpts.authEpoch);
+    if (!staged || error.code === 'DEVICE_KEY_UNAVAILABLE'
+        || !['Error', 'TypeError', 'SyntaxError', 'OperationError', 'InvalidCharacterError', 'DataError'].includes(error.name)) {
+      throw error;
+    }
+    throw new StagedVerificationError({ rotationId, generation }, itemId, 'The prepared version could not be verified.', error);
+  }
   assertActive(reqOpts.signal, reqOpts.authEpoch);
   return { evidence, opened };
 }
@@ -180,7 +199,7 @@ export async function runRotation({
       assertActive(signal, sessionEpoch);
       const source = await readMockBundle(await api.getRotationItemSource(rotationId, item.itemId, undefined, reqOpts));
       assertActive(signal, sessionEpoch);
-      const recipient = await recipientFor(userId, source.envelope);
+      const recipient = await recipientFor(userId, source.envelope, { rotationSource: true });
       const common = {
         rotationId,
         generation: job.generation,
@@ -357,9 +376,12 @@ export async function commitRotationAsOwner({
   const sessionEpoch = authEpoch ?? getAuthEpoch();
   const reqOpts = { signal, authEpoch: sessionEpoch };
   assertActive(signal, sessionEpoch);
-  const signer = await loadSigner(userId, await loadKeys(reqOpts), reqOpts);
-  assertActive(signal, sessionEpoch);
   const job = await api.getRotation(rotationId, reqOpts);
+  assertActive(signal, sessionEpoch);
+  if (job.canCommit !== true) {
+    throw new Error('This key update is no longer available for confirmation.');
+  }
+  const signer = await loadSigner(userId, await loadKeys(reqOpts), reqOpts);
   assertActive(signal, sessionEpoch);
 
   if (USE_MOCK) {
@@ -405,7 +427,7 @@ export async function commitRotationAsOwner({
     assertActive(signal, sessionEpoch);
     await api.commitRotation(rotationId, { signedCommit }, undefined, reqOpts);
     assertActive(signal, sessionEpoch);
-    if (!(await api.listRotations(undefined, reqOpts)).some(isActiveJob)) await purgeRetiredKeys(userId);
+    await purgeRetiredKeys(userId).catch(() => {});
     return;
   }
 
@@ -505,12 +527,14 @@ export async function commitRotationAsOwner({
       await ensureReviewLeaseFresh();
       const item = allItems[i];
       onProgress(`Verifying ${i + 1} of ${allItems.length}…`);
+      const expected = { folderId: batchMeta.folderId, documentId: item.documentId, versionId: item.itemId };
       const source = await openLiveRotationEvidence({
         rotationId,
         itemId: item.itemId,
         generation,
         staged: false,
         userId,
+        expected,
         reqOpts,
       });
       await ensureReviewLeaseFresh();
@@ -520,18 +544,19 @@ export async function commitRotationAsOwner({
         generation,
         staged: true,
         userId,
+        expected,
         reqOpts,
       });
       if (await sha256Hex(source.opened.rawPayload) !== await sha256Hex(staged.opened.rawPayload)) {
-        throw new Error(`Staged content mismatch for item ${item.itemId}.`);
+        throw new StagedVerificationError(job, item.itemId, 'The prepared copy differs from the original document.');
       }
       if (staged.opened.integrity?.partial || (!staged.opened.integrity?.ok && !source.opened.integrity?.legacy)) {
-        throw new Error(`Cannot commit item ${item.itemId}: original author signature verification did not complete.`);
+        throw new StagedVerificationError(job, item.itemId, 'The original author signature could not be verified.');
       }
       if (staged.evidence.manifest.sourceRevisionId !== source.evidence.revisionId
           || staged.evidence.manifest.authorRecordSha256 !== source.evidence.manifest.authorRecordSha256
           || staged.evidence.manifest.sourceManifestSha256 !== await sha256Hex(canonicalBytes(source.evidence.manifest))) {
-        throw new Error(`Staged manifest linkage mismatch for item ${item.itemId}.`);
+        throw new StagedVerificationError(job, item.itemId, 'The prepared copy does not match the original version record.');
       }
       results.push({
         itemId: item.itemId,
@@ -557,6 +582,5 @@ export async function commitRotationAsOwner({
   } finally {
     stopHeartbeat();
   }
-  // Live mode: do NOT auto-purge retired local private keys here, because listRotations is paginated
-  // and scoped to Owner/Editor folders — removing local keys prematurely could break decryption elsewhere.
+  if (!signal?.aborted && getAuthEpoch() === sessionEpoch) await purgeRetiredKeys(userId).catch(() => {});
 }

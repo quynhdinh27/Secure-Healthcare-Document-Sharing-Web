@@ -120,6 +120,31 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
       revokeHook = fn;
     },
 
+    async withAccountLock(userId, operation) {
+      await ensureSeeded();
+      return withLock(() => {
+        const record = usersById.get(String(userId));
+        return operation(record ? {
+          accountStatus: record.accountStatus, passwordHash: record.passwordHash,
+        } : null);
+      });
+    },
+
+    async resetPassword({ userId, passwordHash, actorId, revokeUserSessions, recordAudit }) {
+      await ensureSeeded();
+      return withLock(async () => {
+        const record = usersById.get(String(userId));
+        if (!record) return { code: 'USER_NOT_FOUND' };
+        const revoke = revokeUserSessions ?? revokeHook;
+        await recordAudit?.();
+        await revoke?.(record.userId, 'PASSWORD_RESET');
+        record.passwordHash = passwordHash;
+        record.updatedBy = String(actorId);
+        record.updatedAt = new Date().toISOString();
+        return { user: toUserDto(record) };
+      });
+    },
+
     async findByEmailWithAuth(email) {
       await ensureSeeded();
       const normalized = String(email).trim().toLowerCase();
@@ -156,9 +181,15 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
       for (const record of usersById.values()) {
         if (record.accountType !== 'STAFF' || record.accountStatus !== 'ACTIVE') continue;
         if (needle.length > 0) {
+          const deptName = record.departmentId == null
+            ? ''
+            : (departmentsById.get(record.departmentId)?.departmentName ?? '');
           const fullNameMatch = (record.fullName ?? '').toLowerCase().includes(needle);
           const emailMatch = (record.email ?? '').toLowerCase().includes(needle);
-          if (!fullNameMatch && !emailMatch) continue;
+          const deptMatch = deptName.toLowerCase().includes(needle);
+          const staffIdMatch = `u-${record.userId}`.toLowerCase().includes(needle)
+            || String(record.staffId ?? '').toLowerCase().includes(needle);
+          if (!fullNameMatch && !emailMatch && !deptMatch && !staffIdMatch) continue;
         }
         matches.push(toUserDto(record));
       }
@@ -188,9 +219,15 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
         if (accountType && record.accountType !== accountType) continue;
         if (departmentId && String(record.departmentId ?? '') !== String(departmentId)) continue;
         if (needle.length > 0) {
+          const deptName = record.departmentId == null
+            ? ''
+            : (departmentsById.get(record.departmentId)?.departmentName ?? '');
           const fullNameMatch = (record.fullName ?? '').toLowerCase().includes(needle);
           const emailMatch = (record.email ?? '').toLowerCase().includes(needle);
-          if (!fullNameMatch && !emailMatch) continue;
+          const deptMatch = deptName.toLowerCase().includes(needle);
+          const staffIdMatch = `u-${record.userId}`.toLowerCase().includes(needle)
+            || String(record.staffId ?? '').toLowerCase().includes(needle);
+          if (!fullNameMatch && !emailMatch && !deptMatch && !staffIdMatch) continue;
         }
         matches.push(toUserDto(record));
       }

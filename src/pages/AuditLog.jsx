@@ -130,7 +130,13 @@ export default function AuditLog() {
               { key: 'label', label: 'Activity', width: '24%', wrap: true },
               { key: 'item', label: 'Target', width: '22%', wrap: true, render: (r) => r.item || '—' },
               { key: 'at', label: 'Date & time', width: '22%', render: (r) => <span className="tabular">{fmtDateTime(r.at)}</span> },
-              { key: 'detail', label: 'Details', width: '20%', wrap: true, render: (r) => r.detail || '—' },
+              { key: 'detail', label: 'Details', width: '20%', wrap: true, render: (r) => (r.detail || r.folder) ? (
+                <details className="audit-event">
+                  <summary>Event details</summary>
+                  {r.folder && <p>Folder · <span className="mono">{r.folder}</span></p>}
+                  {r.detail && <p>{r.detail}</p>}
+                </details>
+              ) : '—' },
               { key: 'result', label: 'Result', width: '12%', render: (r) => <StatusBadge status={r.result} /> },
             ]}
           />

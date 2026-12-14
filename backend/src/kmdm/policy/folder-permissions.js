@@ -1,29 +1,16 @@
-const rolesByAction = {
-  read: new Set(['OWNER', 'EDITOR', 'VIEWER']),
-  renameFolder: new Set(['OWNER', 'EDITOR']),
-  upload: new Set(['OWNER', 'EDITOR']),
-  updateDocument: new Set(['OWNER', 'EDITOR']),
-  deleteDocument: new Set(['OWNER']),
-  deleteFolder: new Set(['OWNER']),
-  manageMembers: new Set(['OWNER']),
-};
-
-function hasFolderPermission(membership, action) {
-  return membership?.status === 'ACTIVE'
-    && Object.hasOwn(rolesByAction, action)
-    && rolesByAction[action].has(membership.role);
-}
+// Keep the permissions shape used by existing clients, with the same source
+// of role decisions as the newer, opt-in capabilities response.
+const { rolesForAction, hasFolderPermission } = require('../../../../shared/kmdm/policy.mjs');
+const actions = ['read', 'renameFolder', 'upload', 'updateDocument', 'deleteDocument', 'deleteFolder', 'manageMembers'];
 
 function getFolderPermissions(membership, readyForUpload) {
-  const permissions = Object.fromEntries(Object.keys(rolesByAction).map(
-    (action) => [action, hasFolderPermission(membership, action)],
-  ));
+  const permissions = Object.fromEntries(actions.map(action => [action, hasFolderPermission(membership, action)]));
   permissions.upload &&= readyForUpload === true;
   return permissions;
 }
 
 function rolesFor(action) {
-  return Object.hasOwn(rolesByAction, action) ? [...rolesByAction[action]] : [];
+  return [...rolesForAction(action)];
 }
 
 module.exports = { getFolderPermissions, hasFolderPermission, rolesFor };

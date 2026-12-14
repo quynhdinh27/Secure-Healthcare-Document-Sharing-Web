@@ -3,6 +3,16 @@ import { openVerifiedContainer } from '../documents/download.js'
 import { rotationPurpose } from '../documents/manifest.js'
 import { signRecord } from '../primitives/ecdsa.js'
 
+// Bind a review failure to the exact staged item the Owner examined.
+export class StagedVerificationError extends Error {
+  constructor({ rotationId, generation }, itemId, message, cause) {
+    super(message, { cause })
+    this.rotationId = rotationId
+    this.generation = Number(generation)
+    this.itemId = itemId
+  }
+}
+
 export async function prepareRotationCommit({ job: rotationJob, items, signer, recipient, trust }) {
   const job = structuredClone(rotationJob)
   requiredStrings(job, ['rotationId', 'generation', 'folderId', 'keySessionId', 'policyHash', 'keyRegistryRevision'])
@@ -24,14 +34,18 @@ export async function prepareRotationCommit({ job: rotationJob, items, signer, r
       folderId, keySessionId, policyHash, keyRegistryRevision
     }
     requiredStrings(item.expected, ['sourceCryptoRevisionId', 'sourceCryptoManifestHash', 'authorRecordHash'])
-    const opened = await openVerifiedContainer({ bundle: item.bundle, expected, recipient, trust })
+    let opened
     try {
+      opened = await openVerifiedContainer({ bundle: item.bundle, expected, recipient, trust })
       for (const field of ['sourceCryptoRevisionId', 'sourceCryptoManifestHash', 'authorRecordHash']) {
         if (opened.manifest[field] !== item.expected[field]) throw new Error('Staged source mismatch: ' + field)
       }
       results.push({ itemId, cryptoRevisionId: opened.manifest.cryptoRevisionId, manifestHash: opened.manifestHash })
+    } catch (error) {
+      if (error.name === 'AbortError' || error.status) throw error
+      throw new StagedVerificationError(job, itemId, error.message, error)
     } finally {
-      opened.container.fill(0)
+      opened?.container.fill(0)
     }
   }
   const { rotationId, generation, folderId, keySessionId, policyHash, keyRegistryRevision } = job

@@ -28,10 +28,11 @@ function createInMemoryAuditRepository() {
     },
 
     async query({
-      actorId = null, folderId = null, actionPrefixes = null, limit = 100, before = null,
+      actorId = null, folderId = null, actionPrefixes = null, actionTypes = null, limit = 100, before = null,
     } = {}) {
       const matched = [];
       const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+      const typeSet = Array.isArray(actionTypes) && actionTypes.length > 0 ? new Set(actionTypes) : null;
       for (let i = entries.length - 1; i >= 0 && matched.length < safeLimit + 1; i -= 1) {
         const entry = entries[i];
         if (actorId != null && String(entry.actorId) !== String(actorId)) continue;
@@ -39,6 +40,7 @@ function createInMemoryAuditRepository() {
         if (Array.isArray(actionPrefixes) && actionPrefixes.length > 0) {
           if (!actionPrefixes.some((prefix) => String(entry.actionType || '').startsWith(prefix))) continue;
         }
+        if (typeSet && !typeSet.has(entry.actionType)) continue;
         if (before) {
           const cmpTime = String(entry.createdAt).localeCompare(String(before.createdAt));
           if (cmpTime > 0) continue;

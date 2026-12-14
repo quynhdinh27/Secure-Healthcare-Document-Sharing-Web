@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { once } = require('node:events');
+const { createAppFetch } = require('./helpers/app-fetch');
 const { createApp } = require('../src/server');
 const { createInMemoryAuditRepository } = require('../src/audit/in-memory-audit-repository');
 const { createMysqlAuditRepository } = require('../src/audit/mysql-audit-repository');
@@ -11,13 +11,6 @@ const {
   sweepPendingObjectDeletions,
 } = require('../src/folders/folder-cleanup-worker');
 const { createUploadBudget } = require('../src/upload-budget');
-
-async function startServer(app, t) {
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  return `http://127.0.0.1:${server.address().port}`;
-}
 
 function cookieHeader(jar) {
   return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -34,12 +27,12 @@ function captureCookies(response, jar) {
   }
 }
 
-async function login(baseUrl, email, password) {
+async function login(request, email, password) {
   const jar = new Map();
-  const csrfRes = await fetch(`${baseUrl}/api/v1/auth/csrf`);
+  const csrfRes = await request('/api/v1/auth/csrf');
   captureCookies(csrfRes, jar);
   const { csrfToken } = await csrfRes.json();
-  const res = await fetch(`${baseUrl}/api/v1/auth/login`, {
+  const res = await request('/api/v1/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(jar), 'X-CSRF-Token': csrfToken },
     body: JSON.stringify({ email, password }),
@@ -49,7 +42,7 @@ async function login(baseUrl, email, password) {
   return { jar, csrfToken };
 }
 
-test('GET /api/v1/audit-events enforces RBAC (self, folder Owner, and Admin scopes) and GET /api/v1/departments lists departments', async (t) => {
+test('GET /api/v1/audit-events enforces RBAC (self, folder Owner, and Admin scopes) and GET /api/v1/departments lists departments', async () => {
   const folderId = '11111111-1111-4111-8111-111111111111';
   const auditRepo = createInMemoryAuditRepository();
   const auditService = createAuditService({ auditRepository: auditRepo });
@@ -73,71 +66,110 @@ test('GET /api/v1/audit-events enforces RBAC (self, folder Owner, and Admin scop
       { userId: '3', email: 'viewer@hospital.org', password: 'ViewerPassword!1', fullName: 'Nurse Viewer', accountType: 'STAFF', accountStatus: 'ACTIVE', departmentId: '2' },
     ],
   });
-  const baseUrl = await startServer(app, t);
+  const request = createAppFetch(app);
 
   await auditService.record({ actorId: '2', actionType: 'DOCUMENT_UPLOADED', targetType: 'DOCUMENT', targetId: 'doc-1', folderId, result: 'SUCCESS', details: { password: 'secret', title: 'Report' } });
   await auditService.record({ actorId: '3', actionType: 'DOCUMENT_DOWNLOADED', targetType: 'DOCUMENT', targetId: 'doc-1', folderId, result: 'SUCCESS' });
   await auditService.record({ actorId: '1', actionType: 'ADMIN_USER_CREATE', targetType: 'USER', targetId: '3', result: 'SUCCESS' });
+  await auditService.record({ actorId: '2', actionType: 'KEY_REGISTERED', targetType: 'USER_KEY', targetId: 'key-reg-1', result: 'SUCCESS' });
+  await auditService.record({ actorId: '2', actionType: 'KEY_BACKUP_FETCHED', targetType: 'USER_KEY', targetId: 'key-reg-1', result: 'SUCCESS' });
+  await auditService.record({ actorId: '2', actionType: 'KEY_COMPROMISE_REPORTED', targetType: 'USER_KEY', targetId: 'key-1', result: 'SUCCESS' });
+  await auditService.record({ actorId: '2', actionType: 'ROTATION_COMMITTED', targetType: 'ROTATION', targetId: 'rot-1', folderId, result: 'SUCCESS' });
 
   // Unauthenticated blocked
-  assert.equal((await fetch(`${baseUrl}/api/v1/audit-events`)).status, 401);
-  assert.equal((await fetch(`${baseUrl}/api/v1/departments`)).status, 401);
+  assert.equal((await request('/api/v1/audit-events')).status, 401);
+  assert.equal((await request('/api/v1/departments')).status, 401);
 
-  const admin = await login(baseUrl, 'admin@hospital.org', 'AdminPassword!1');
-  const owner = await login(baseUrl, 'owner@hospital.org', 'OwnerPassword!1');
-  const viewer = await login(baseUrl, 'viewer@hospital.org', 'ViewerPassword!1');
+  const admin = await login(request, 'admin@hospital.org', 'AdminPassword!1');
+  const owner = await login(request, 'owner@hospital.org', 'OwnerPassword!1');
+  const viewer = await login(request, 'viewer@hospital.org', 'ViewerPassword!1');
 
   // Departments returned for authenticated staff & admin
-  const deptRes = await fetch(`${baseUrl}/api/v1/departments`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  const deptRes = await request('/api/v1/departments', { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(deptRes.status, 200);
   const { departments } = await deptRes.json();
   assert.equal(departments.length, 5);
   assert.ok(departments.some((d) => d.departmentId === '1' && d.departmentName === 'Cardiology'));
 
   // STAFF cannot read admin scope
-  const staffAdminAudit = await fetch(`${baseUrl}/api/v1/audit-events?scope=admin`, { headers: { Cookie: cookieHeader(owner.jar) } });
+  const staffAdminAudit = await request('/api/v1/audit-events?scope=admin', { headers: { Cookie: cookieHeader(owner.jar) } });
   assert.equal(staffAdminAudit.status, 403);
 
-  // ADMIN reads admin scope
-  const adminAuditRes = await fetch(`${baseUrl}/api/v1/audit-events?scope=admin`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  // ADMIN reads admin scope (default preserved), SYSTEM audit log, KEY security log, and admin key-rotations
+  const adminAuditRes = await request('/api/v1/audit-events?scope=admin', { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(adminAuditRes.status, 200);
   const adminAudit = await adminAuditRes.json();
   assert.ok(adminAudit.events.some((e) => e.actionType === 'ADMIN_USER_CREATE'));
 
+  const adminSystemRes = await request('/api/v1/audit-events?scope=admin&category=SYSTEM', { headers: { Cookie: cookieHeader(admin.jar) } });
+  assert.equal(adminSystemRes.status, 200);
+  const adminSystem = (await adminSystemRes.json()).events;
+  assert.ok(adminSystem.some((e) => e.actionType === 'ADMIN_USER_CREATE'));
+  assert.ok(adminSystem.some((e) => e.actionType === 'DOCUMENT_UPLOADED'));
+  assert.ok(adminSystem.every((e) => !/^(KEY_|ROTATION_)/.test(e.actionType)));
+
+  const adminSecurityRes = await request('/api/v1/audit-events?scope=admin&category=KEY', { headers: { Cookie: cookieHeader(admin.jar) } });
+  assert.equal(adminSecurityRes.status, 200);
+  const adminSecurity = (await adminSecurityRes.json()).events;
+  assert.ok(adminSecurity.some((e) => e.actionType === 'KEY_COMPROMISE_REPORTED'));
+  assert.ok(adminSecurity.some((e) => e.actionType === 'ROTATION_COMMITTED'));
+  assert.equal(adminSecurity.some((e) => e.actionType === 'KEY_REGISTERED' || e.actionType === 'KEY_BACKUP_FETCHED'), false);
+  assert.ok(adminSecurity.every((e) => /^(KEY_(COMPROMISE_REPORTED|RETIRED|ROTATED)|ROTATION_)/.test(e.actionType)));
+
+  const staffSecurityAudit = await request('/api/v1/audit-events?scope=admin&category=KEY', { headers: { Cookie: cookieHeader(owner.jar) } });
+  assert.equal(staffSecurityAudit.status, 403);
+
+  const staffAdminRotations = await request('/api/v1/admin/key-rotations', { headers: { Cookie: cookieHeader(owner.jar) } });
+  assert.equal(staffAdminRotations.status, 403);
+  const adminRotationsRes = await request('/api/v1/admin/key-rotations', { headers: { Cookie: cookieHeader(admin.jar) } });
+  assert.equal(adminRotationsRes.status, 200);
+  assert.deepEqual(await adminRotationsRes.json(), { rotations: [], nextPage: null });
+
+  // Staff scope=history returns only simple clinical actions for caller (no KEY/ROTATION/AUTH events)
+  const ownerHistoryRes = await request('/api/v1/audit-events?scope=history', { headers: { Cookie: cookieHeader(owner.jar) } });
+  assert.equal(ownerHistoryRes.status, 200);
+  const ownerHistory = (await ownerHistoryRes.json()).events;
+  assert.ok(ownerHistory.some((e) => e.actionType === 'DOCUMENT_UPLOADED'));
+  assert.ok(ownerHistory.every((e) => e.actorId === '2' && !/^(KEY_|ROTATION_|AUTH_|ADMIN_)/.test(e.actionType)));
+  const badHistoryCombo = await request('/api/v1/audit-events?scope=history&category=KEY', { headers: { Cookie: cookieHeader(owner.jar) } });
+  assert.equal(badHistoryCombo.status, 400);
+  const badSystemWithoutAdmin = await request('/api/v1/audit-events?category=SYSTEM', { headers: { Cookie: cookieHeader(owner.jar) } });
+  assert.equal(badSystemWithoutAdmin.status, 400);
+
   // VIEWER cannot read folder audit events; OWNER can
-  const viewerFolderAudit = await fetch(`${baseUrl}/api/v1/audit-events?folderId=${folderId}`, { headers: { Cookie: cookieHeader(viewer.jar) } });
+  const viewerFolderAudit = await request(`/api/v1/audit-events?folderId=${folderId}`, { headers: { Cookie: cookieHeader(viewer.jar) } });
   assert.equal(viewerFolderAudit.status, 403);
 
-  const ownerFolderAudit = await fetch(`${baseUrl}/api/v1/audit-events?folderId=${folderId}`, { headers: { Cookie: cookieHeader(owner.jar) } });
+  const ownerFolderAudit = await request(`/api/v1/audit-events?folderId=${folderId}`, { headers: { Cookie: cookieHeader(owner.jar) } });
   assert.equal(ownerFolderAudit.status, 200);
   const folderEvents = (await ownerFolderAudit.json()).events;
-  assert.equal(folderEvents.length, 2);
+  assert.equal(folderEvents.length, 3);
   assert.ok(!JSON.stringify(folderEvents).includes('secret'));
 
   // Invalid folderId and conflicting/unsupported query params rejected 400
-  const badFolderAudit = await fetch(`${baseUrl}/api/v1/audit-events?folderId=not-a-uuid`, { headers: { Cookie: cookieHeader(owner.jar) } });
+  const badFolderAudit = await request('/api/v1/audit-events?folderId=not-a-uuid', { headers: { Cookie: cookieHeader(owner.jar) } });
   assert.equal(badFolderAudit.status, 400);
-  const badScopeAudit = await fetch(`${baseUrl}/api/v1/audit-events?scope=all`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  const badScopeAudit = await request('/api/v1/audit-events?scope=all', { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(badScopeAudit.status, 400);
-  const badCategoryAudit = await fetch(`${baseUrl}/api/v1/audit-events?category=UNKNOWN`, { headers: { Cookie: cookieHeader(owner.jar) } });
+  const badCategoryAudit = await request('/api/v1/audit-events?category=UNKNOWN', { headers: { Cookie: cookieHeader(owner.jar) } });
   assert.equal(badCategoryAudit.status, 400);
-  const conflictAudit = await fetch(`${baseUrl}/api/v1/audit-events?scope=admin&folderId=${folderId}`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  const conflictAudit = await request(`/api/v1/audit-events?scope=admin&folderId=${folderId}`, { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(conflictAudit.status, 400);
 
   // Default returns only caller's own activity
-  const viewerSelfRes = await fetch(`${baseUrl}/api/v1/audit-events`, { headers: { Cookie: cookieHeader(viewer.jar) } });
+  const viewerSelfRes = await request('/api/v1/audit-events', { headers: { Cookie: cookieHeader(viewer.jar) } });
   assert.equal(viewerSelfRes.status, 200);
   const viewerSelf = (await viewerSelfRes.json()).events;
   assert.ok(viewerSelf.length >= 2);
   assert.ok(viewerSelf.every((e) => e.actorId === '3'));
 
   // Keyset cursor pagination on audit events
-  const page1Res = await fetch(`${baseUrl}/api/v1/audit-events?limit=1`, { headers: { Cookie: cookieHeader(viewer.jar) } });
+  const page1Res = await request('/api/v1/audit-events?limit=1', { headers: { Cookie: cookieHeader(viewer.jar) } });
   assert.equal(page1Res.status, 200);
   const page1 = await page1Res.json();
   assert.equal(page1.events.length, 1);
   assert.ok(typeof page1.nextCursor === 'string' && page1.nextCursor.length > 0);
-  const page2Res = await fetch(`${baseUrl}/api/v1/audit-events?limit=1&before=${encodeURIComponent(page1.nextCursor)}`, {
+  const page2Res = await request(`/api/v1/audit-events?limit=1&before=${encodeURIComponent(page1.nextCursor)}`, {
     headers: { Cookie: cookieHeader(viewer.jar) },
   });
   assert.equal(page2Res.status, 200);
@@ -146,22 +178,22 @@ test('GET /api/v1/audit-events enforces RBAC (self, folder Owner, and Admin scop
   assert.notEqual(page2.events[0].logId, page1.events[0].logId);
 
   // Invalid cursor rejected 400
-  const badCursorRes = await fetch(`${baseUrl}/api/v1/audit-events?before=!!!invalid!!!`, {
+  const badCursorRes = await request('/api/v1/audit-events?before=!!!invalid!!!', {
     headers: { Cookie: cookieHeader(viewer.jar) },
   });
   assert.equal(badCursorRes.status, 400);
 
   // Admin user list departmentId filter applied before COUNT & pagination
-  const deptUsersRes = await fetch(`${baseUrl}/api/v1/admin/users?departmentId=1`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  const deptUsersRes = await request('/api/v1/admin/users?departmentId=1', { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(deptUsersRes.status, 200);
   const deptUsers = await deptUsersRes.json();
   assert.equal(deptUsers.pagination.total, 1);
   assert.equal(deptUsers.users[0].email, 'owner@hospital.org');
-  const badDeptFilterRes = await fetch(`${baseUrl}/api/v1/admin/users?departmentId=abc`, { headers: { Cookie: cookieHeader(admin.jar) } });
+  const badDeptFilterRes = await request('/api/v1/admin/users?departmentId=abc', { headers: { Cookie: cookieHeader(admin.jar) } });
   assert.equal(badDeptFilterRes.status, 400);
 
   // Readiness endpoint works
-  const readyRes = await fetch(`${baseUrl}/health/ready`);
+  const readyRes = await request('/health/ready');
   assert.equal(readyRes.status, 200);
 });
 
@@ -576,7 +608,7 @@ test('cleanup sweepers reschedule failing items with per-item backoff so healthy
   assert.equal(folderOps[1].status, 'COMPLETED');
 });
 
-test('rotation repository uses FOR SHARE probe on commit uncertainty and supports Owner review lease renewal', async (t) => {
+test('rotation repository uses FOR SHARE probe on commit uncertainty and supports Owner review lease renewal', async () => {
   const express = require('express');
   const { createHash, randomUUID } = require('node:crypto');
   const { createMysqlRotationRepository } = require('../src/kmdm/rotations/mysql-rotation-repository');
@@ -609,6 +641,7 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
         executorId: '7', leaseActive: 1, role: args[1] === '5' ? 'OWNER' : 'EDITOR',
       }]];
     }
+    if (sql.startsWith('SELECT rotation_id AS rotationId')) return [[{ rotationId }]];
     if (sql.includes('FROM Folder_Policy')) return [[{ version: 2 }]];
     if (sql.includes('FROM Folder_Deletion_Operation')) return [[]];
     if (sql.includes('COUNT(*) AS total')) return [[{ total: 2, done: stagedCount }]];
@@ -663,13 +696,13 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
       },
     },
   }));
-  const baseUrl = await startServer(app, t);
+  const request = createAppFetch(app);
 
-  const itemsRes = await fetch(`${baseUrl}/api/v1/key-rotations/${rotationId}/items?generation=3`);
+  const itemsRes = await request(`/api/v1/key-rotations/${rotationId}/items?generation=3`);
   assert.equal(itemsRes.status, 200);
   assert.equal(itemsRes.headers.get('x-max-upload-bytes'), String(50 * 1024 * 1024));
 
-  const reviewRenewRes = await fetch(`${baseUrl}/api/v1/key-rotations/${rotationId}/review/renew?generation=3`, { method: 'POST' });
+  const reviewRenewRes = await request(`/api/v1/key-rotations/${rotationId}/review/renew?generation=3`, { method: 'POST' });
   assert.equal(reviewRenewRes.status, 200);
   assert.deepEqual(await reviewRenewRes.json(), { rotationId, generation: 3, status: 'IN_PROGRESS' });
 
@@ -687,15 +720,15 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
   const itemId = randomUUID();
 
   probeMode = 'REFERENCED';
-  assert.equal((await fetch(`${baseUrl}/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
+  assert.equal((await request(`/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
   assert.equal(objects.has(lastKey), true);
 
   probeMode = 'UNKNOWN';
-  assert.equal((await fetch(`${baseUrl}/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
+  assert.equal((await request(`/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
   assert.equal(objects.has(lastKey), true);
 
   probeMode = 'ABSENT';
-  assert.equal((await fetch(`${baseUrl}/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
+  assert.equal((await request(`/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() })).status, 500);
   assert.equal(objects.has(lastKey), false);
 
   // 4. RotationWorkRouter allows staging legacy ciphertext larger than lowered maxUploadBytes & blocks put when folder deleting
@@ -715,7 +748,7 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
       async stageItem() { return { revisionId: randomUUID() }; },
     },
   }));
-  const legacyBase = await startServer(legacyApp, t);
+  const legacyRequest = createAppFetch(legacyApp);
   const bigCt = Buffer.alloc(128, 9);
   const bigForm = new FormData();
   bigForm.append('metadata', JSON.stringify({
@@ -724,12 +757,12 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
     envelopes: [],
   }));
   bigForm.append('ciphertext', new Blob([bigCt]), 'ciphertext.bin');
-  const legacyRes = await fetch(`${legacyBase}/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: bigForm });
+  const legacyRes = await legacyRequest(`/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: bigForm });
   assert.equal(legacyRes.status, 201);
   assert.equal(legacyObjects.size, 1);
 
   deletingLegacy = true;
-  const blockedRes = await fetch(`${legacyBase}/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() });
+  const blockedRes = await legacyRequest(`/api/v1/key-rotations/${rotationId}/items/${itemId}/result?generation=3`, { method: 'PUT', body: makeStageForm() });
   assert.equal(blockedRes.status, 409);
   assert.equal(legacyObjects.size, 1, 'must NOT call objectStorage.put when reserveObjectUpload rejects');
 });

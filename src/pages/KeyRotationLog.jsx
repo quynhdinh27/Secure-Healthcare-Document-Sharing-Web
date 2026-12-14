@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/endpoints';
-import { nEvent, nRotation } from '../api/normalize';
+import { nEvent, nFolder, nRotation } from '../api/normalize';
+import { useAuth } from '../auth/AuthContext';
+import { getFolderCapabilities } from '../utils/permissions';
 import RotationAction from '../components/RotationAction';
 import { Async, Button, Modal, Notice, PageHeader, Pagination, Progress, StatusBadge, Table } from '../components/ui';
 import { Icon } from '../components/Icons';
 import { ellipsisId, fmtDateTime } from '../utils/format';
+import { isActiveJob } from '../services/rotation';
 import { useAsync } from '../utils/hooks';
 
 const keyTypeLabel = (t) => (String(t).toUpperCase().startsWith('ENC') ? 'Encryption key' : t ? 'Signing key' : '—');
@@ -30,6 +33,8 @@ export default function KeyRotationLog() {
     () => api.listRotationsPage(jobPage).then((p) => ({ rows: p.items.map(nRotation), nextPage: p.nextPage })),
     [jobPage],
   );
+  const folders = useAsync(() => api.listFolders().then((rows) => rows.map(nFolder)), []);
+  const folderById = new Map(folders.data?.map((f) => [String(f.id), f]));
   const events = useAsync(
     () => api.listAuditEventsPage({ category: 'KEY', before })
       .then((page) => ({ rows: page.items.map(nEvent), nextCursor: page.nextCursor })),
@@ -41,7 +46,7 @@ export default function KeyRotationLog() {
     }
     setEventPage(page);
   };
-  const reload = () => { jobs.reload(); events.reload(); };
+  const reload = () => { jobs.reload(); events.reload(); folders.reload(); };
 
   return (
     <>
@@ -61,12 +66,12 @@ export default function KeyRotationLog() {
           <Table
               caption="Document key rotation jobs"
               compact
-              rows={pageData.rows}
+              rows={[...pageData.rows].sort((a, b) => Number(isActiveJob(b)) - Number(isActiveJob(a)))}
               onRowClick={(j) => setOpen(j.id)}
               empty="No document key updates yet. Rotations start automatically after a membership change or key compromise."
               columns={[
                 { key: 'createdAt', label: 'Started', width: '15%', wrap: true, secondary: true, render: (j) => <span className="tabular">{fmtDateTime(j.createdAt)}</span> },
-                { key: 'folder', label: 'Folder', width: '24%', wrap: true },
+                { key: 'folder', label: 'Folder', width: '24%', wrap: true, render: (j) => <strong>{folderById.get(String(j.folderId))?.name ?? j.folder}</strong> },
                 { key: 'reasonLabel', label: 'Trigger', width: '16%', wrap: true, secondary: true },
                 { key: 'p', label: 'Progress', width: '12%', wrap: true, render: (j) => <Progress done={j.status === 'COMPLETED' ? j.total : j.done} total={j.total} /> },
                 { key: 's', label: 'Status', width: '18%', wrap: true, render: (j) => <StatusBadge status={j.status} /> },
@@ -101,12 +106,13 @@ export default function KeyRotationLog() {
       <Pagination page={eventPage} nextPage={events.data?.nextCursor ? eventPage + 1 : null} busy={events.loading}
         onPageChange={changeEventPage} label="Key event pages" />
       <p className="tbl-foot">Private key material and plaintext DEKs are never stored or displayed here.</p>
-      {(open || selected) && <JobDetail key={open || selected} id={open || selected} onClose={closeUpdate} onChanged={reload} />}
+      {(open || selected) && <JobDetail key={open || selected} id={open || selected} folderById={folderById} onClose={closeUpdate} onChanged={reload} />}
     </>
   );
 }
 
-function JobDetail({ id, onClose, onChanged }) {
+function JobDetail({ id, folderById, onClose, onChanged }) {
+  const { user } = useAuth();
   const st = useAsync(() => api.getRotation(id).then(nRotation), [id]);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState('');
@@ -128,9 +134,14 @@ function JobDetail({ id, onClose, onChanged }) {
       <Async state={st}>
         {(j) => (
           <>
+            {j.reason === 'KEY_COMPROMISE' && isActiveJob(j) && (
+              <Notice tone="warn">Access stays paused until the owner verifies and activates the update. Activation requires access to the source versions and the prepared versions.</Notice>
+            )}
             <dl className="kv-compact kv-narrow gap-b-md">
               {[
-                ['Folder', j.folder],
+                ['Folder', folderById.get(String(j.folderId))?.name ?? j.folder],
+                ['Key session', <span className="mono">{j.keySessionId ?? '—'}</span>],
+                ['Policy version', <span className="mono">{j.policyVersion ?? '—'}</span>],
                 ['Trigger', j.reasonLabel],
                 ['Started', fmtDateTime(j.createdAt)],
                 ['Finished', j.completedAt ? fmtDateTime(j.completedAt) : '—'],
@@ -164,7 +175,13 @@ function JobDetail({ id, onClose, onChanged }) {
             />
             {j.items.length === 100 && <p className="tbl-foot">The version list is limited to 100 entries. The count above covers all versions.</p>}
             <div className="form-actions">
-              <RotationAction job={j} onDone={refresh} onBusyChange={setBusy} size="" />
+              <RotationAction
+                job={j}
+                caps={getFolderCapabilities(folderById.get(String(j.folderId)), { isAdmin: user.isAdmin })}
+                onDone={refresh}
+                onBusyChange={setBusy}
+                size=""
+              />
               <Button disabled={busy} onClick={onClose}>Close</Button>
             </div>
           </>

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { once } = require('node:events');
+const { createAppFetch } = require('./helpers/app-fetch');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
 const { getFolderPermissions, hasFolderPermission } = require('../src/kmdm/policy/folder-permissions');
@@ -22,7 +22,7 @@ test('folder roles allow only the appropriate actions for active members', () =>
   assert.equal(hasFolderPermission({ role: 'OWNER', status: 'REVOKED' }, 'read'), false);
 });
 
-test('folder endpoints use authenticated identity and expose only active memberships', async (t) => {
+test('folder endpoints use authenticated identity and expose only active memberships', async () => {
   const active = { folder: { folderId: 'A' }, membership: { status: 'ACTIVE', role: 'VIEWER' } };
   const revoked = { folder: { folderId: 'B' }, membership: { status: 'REVOKED', role: 'EDITOR' } };
   const app = createApp({
@@ -49,42 +49,39 @@ test('folder endpoints use authenticated identity and expose only active members
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const request = createAppFetch(app);
   const headers = { authorization: 'Bearer test-token' };
 
-  assert.equal((await fetch(base + '/health/live')).status, 200);
-  assert.equal((await fetch(base + '/demo')).status, 200);
-  assert.equal((await fetch(base + '/api/v1/folders?userId=binh')).status, 401);
+  assert.equal((await request('/health/live')).status, 200);
+  assert.equal((await request('/demo')).status, 200);
+  assert.equal((await request('/api/v1/folders?userId=binh')).status, 401);
 
-  const list = await fetch(base + '/api/v1/folders', { headers });
+  const list = await request('/api/v1/folders', { headers });
   assert.equal(list.status, 200);
   assert.deepEqual(await list.json(), { folders: [{ folderId: 'A', role: 'VIEWER' }] });
 
-  const folder = await fetch(base + '/api/v1/folders/A', { headers });
+  const folder = await request('/api/v1/folders/A', { headers });
   assert.equal(folder.status, 200);
   assert.deepEqual(await folder.json(), { folderId: 'A', role: 'VIEWER', permissions: viewerPermissions });
   for (const id of ['B', 'C']) {
-    assert.equal((await fetch(base + '/api/v1/folders/' + id, { headers })).status, 403);
+    assert.equal((await request('/api/v1/folders/' + id, { headers })).status, 403);
   }
 
-  const members = await fetch(base + '/api/v1/folders/A/members', { headers });
+  const members = await request('/api/v1/folders/A/members', { headers });
   assert.equal(members.status, 200);
   assert.deepEqual(await members.json(), { members: [{ membershipId: 1, userId: 'binh', role: 'VIEWER' }] });
-  assert.equal((await fetch(base + '/api/v1/folders/B/members', { headers })).status, 403);
+  assert.equal((await request('/api/v1/folders/B/members', { headers })).status, 403);
 
-  const dashboardUrl = base + '/api/v1/dashboard/summary';
-  assert.equal((await fetch(dashboardUrl + '?userId=binh')).status, 401);
-  const dashboard = await fetch(dashboardUrl, { headers });
+  const dashboardUrl = '/api/v1/dashboard/summary';
+  assert.equal((await request(dashboardUrl + '?userId=binh')).status, 401);
+  const dashboard = await request(dashboardUrl, { headers });
   assert.equal(dashboard.status, 200);
   assert.deepEqual(await dashboard.json(), {
     folderCount: 1, documentCount: 2, recentFolders: [{ folderId: 'A', role: 'VIEWER' }],
   });
 });
 
-test('folder details and signed policy history use current folder membership', async (t) => {
+test('folder details and signed policy history use current folder membership', async () => {
   const initial = { payload: { purpose: 'INITIAL_FOLDER_POLICY' }, signature: 'initial-signature' };
   const change = { context: { action: 'ADD_MEMBER' }, ownerSignature: 'member-signature' };
   let rotationStatus = 'PENDING';
@@ -99,9 +96,9 @@ test('folder details and signed policy history use current folder membership', a
       async execute(sql, args) {
         if (sql.includes('MAX(p.policy_version)')) {
           assert.match(sql, /m\.status = 'ACTIVE'/);
-          assert.match(sql, /j\.folder_id = detail\.folderId AND j\.policy_version = detail\.policyVersion/);
+          assert.match(sql, /latest\.folder_id = detail\.folderId AND latest\.policy_version = detail\.policyVersion/);
           assert.match(sql, /j\.lease_expires_at <= UTC_TIMESTAMP\(3\)/);
-          const [userId, folderId] = args;
+          const [userId, folderId = 'A'] = args;
           assert.equal(folderId, 'A');
           if (userId !== 'viewer') return [[]];
           return [[{
@@ -121,10 +118,8 @@ test('folder details and signed policy history use current folder membership', a
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const folderUrl = `http://127.0.0.1:${server.address().port}/api/v1/folders/A`;
+  const request = createAppFetch(app);
+  const folderUrl = '/api/v1/folders/A';
   const headers = { authorization: 'viewer' };
   const states = [
     ['PENDING', 1, 'ROTATING'],
@@ -135,38 +130,43 @@ test('folder details and signed policy history use current folder membership', a
     ['WAITING_FOR_OWNER', 1, 'WAITING_FOR_OWNER'],
     ['FAILED', 1, 'FAILED'],
     ['COMPLETED', 1, 'READY'],
-    ['CANCELLED', 1, null],
-    [null, 1, null],
+    ['CANCELLED', 1, 'CANCELLED'],
+    [null, 1, 'READY'],
   ];
   for (const [status, expired, cryptoState] of states) {
     rotationStatus = status;
     leaseExpired = expired;
-    const details = await fetch(folderUrl, { headers });
+    const details = await request(folderUrl, { headers });
     assert.equal(details.status, 200);
     assert.equal(details.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await details.json(), { folderId: 'A', policyVersion: 2, role: 'VIEWER', cryptoState, permissions: viewerPermissions });
   }
-  assert.equal((await fetch(folderUrl, { headers: { authorization: 'revoked' } })).status, 403);
+  rotationStatus = 'WAITING_FOR_KEY';
+  const list = await request('/api/v1/folders', { headers });
+  assert.deepEqual(await list.json(), {
+    folders: [{ folderId: 'A', policyVersion: 2, role: 'VIEWER', cryptoState: 'WAITING_FOR_KEY' }],
+  });
+  assert.equal((await request(folderUrl, { headers: { authorization: 'revoked' } })).status, 403);
 
   const policiesUrl = folderUrl + '/policies/';
   for (const [version, signedPolicy] of [[1, initial], [2, change]]) {
-    const response = await fetch(policiesUrl + version, { headers });
+    const response = await request(policiesUrl + version, { headers });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { folderId: 'A', policyVersion: version, signedPolicy });
   }
 
-  assert.equal((await fetch(policiesUrl + '1')).status, 401);
+  assert.equal((await request(policiesUrl + '1')).status, 401);
   for (const authorization of ['revoked', 'outsider']) {
-    assert.equal((await fetch(policiesUrl + '1', { headers: { authorization } })).status, 403);
+    assert.equal((await request(policiesUrl + '1', { headers: { authorization } })).status, 403);
   }
-  assert.equal((await fetch(policiesUrl + '3', { headers })).status, 404);
+  assert.equal((await request(policiesUrl + '3', { headers })).status, 404);
   for (const version of ['0', '1e0', '4294967296']) {
-    assert.equal((await fetch(policiesUrl + version, { headers })).status, 400);
+    assert.equal((await request(policiesUrl + version, { headers })).status, 400);
   }
 });
 
-test('folder deletion requires owner reauthentication and exposes cleanup progress to that owner', async (t) => {
+test('folder deletion requires owner reauthentication and exposes cleanup progress to that owner', async () => {
   const folderId = 'abc12345-1234-1234-1234-123456789abc';
   const roles = { owner: 'OWNER', editor: 'EDITOR' };
   let operation;
@@ -226,16 +226,14 @@ test('folder deletion requires owner reauthentication and exposes cleanup progre
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+  const request = createAppFetch(app);
+  const base = '/api/v1';
   const url = base + '/folders/' + folderId;
-  const remove = (id, reauthenticated = true) => fetch(url, {
+  const remove = (id, reauthenticated = true) => request(url, {
     method: 'DELETE', headers: { authorization: id, ...(reauthenticated && { 'x-test-reauth': id }) },
   });
 
-  assert.equal((await fetch(url, { method: 'DELETE' })).status, 401);
+  assert.equal((await request(url, { method: 'DELETE' })).status, 401);
   const stale = await remove('owner', false);
   assert.equal(stale.status, 403);
   assert.deepEqual(await stale.json(), { code: 'REAUTHENTICATION_REQUIRED' });
@@ -248,15 +246,15 @@ test('folder deletion requires owner reauthentication and exposes cleanup progre
   assert.deepEqual(await accepted.json(), operation);
   assert.equal(accepted.headers.get('location'), '/api/v1' + location);
   assert.equal(cancelled, true);
-  assert.equal((await fetch(url, { headers: { authorization: 'editor' } })).status, 403);
+  assert.equal((await request(url, { headers: { authorization: 'editor' } })).status, 403);
   assert.deepEqual(await (await remove('owner')).json(), operation);
-  assert.equal((await fetch(base + location, { headers: { authorization: 'editor' } })).status, 404);
-  assert.deepEqual(await (await fetch(base + location, { headers: { authorization: 'owner' } })).json(), {
+  assert.equal((await request(base + location, { headers: { authorization: 'editor' } })).status, 404);
+  assert.deepEqual(await (await request(base + location, { headers: { authorization: 'owner' } })).json(), {
     ...operation, folderId,
   });
 });
 
-test('rotation list is scoped to active owners and editors and paginates jobs', async (t) => {
+test('rotation list is scoped to active owners and editors and paginates jobs', async () => {
   const jobs = Array.from({ length: 51 }, (_, index) => ({
     rotationId: String(index), status: index === 0 ? 'PENDING' : 'CANCELLED', canAttemptClaim: index === 0 ? 1 : 0,
   }));
@@ -279,28 +277,26 @@ test('rotation list is scoped to active owners and editors and paginates jobs', 
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}/api/v1/key-rotations`;
-  assert.equal((await fetch(url)).status, 401);
+  const request = createAppFetch(app);
+  const url = '/api/v1/key-rotations';
+  assert.equal((await request(url)).status, 401);
   const editor = { authorization: 'editor' };
-  const first = await fetch(url, { headers: editor });
+  const first = await request(url, { headers: editor });
   assert.equal(first.headers.get('cache-control'), 'no-store');
   const firstPage = await first.json();
   assert.equal(firstPage.rotations.length, 50);
   assert.equal(firstPage.nextPage, 2);
   assert.deepEqual(firstPage.rotations[0], { rotationId: '0', status: 'PENDING', canClaim: null });
-  assert.deepEqual(await (await fetch(url + '?page=2', { headers: editor })).json(), {
+  assert.deepEqual(await (await request(url + '?page=2', { headers: editor })).json(), {
     rotations: [{ rotationId: '50', status: 'CANCELLED', canClaim: false }], nextPage: null,
   });
   for (const authorization of ['viewer', 'revoked', 'outsider']) {
-    assert.deepEqual(await (await fetch(url, { headers: { authorization } })).json(), { rotations: [], nextPage: null });
+    assert.deepEqual(await (await request(url, { headers: { authorization } })).json(), { rotations: [], nextPage: null });
   }
-  assert.equal((await fetch(url + '?page=1&page=2', { headers: editor })).status, 400);
+  assert.equal((await request(url + '?page=1&page=2', { headers: editor })).status, 400);
 });
 
-test('rotation status is available only to active owners and editors of the folder', async (t) => {
+test('rotation status is available only to active owners and editors of the folder', async () => {
   const rotationId = 'abc12345-1234-1234-1234-123456789abc';
   const rotation = { rotationId, folderId: 'A', policyVersion: 2, status: 'PENDING' };
   const app = createApp({
@@ -317,30 +313,28 @@ test('rotation status is available only to active owners and editors of the fold
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}/api/v1/key-rotations/${rotationId}`;
+  const request = createAppFetch(app);
+  const url = `/api/v1/key-rotations/${rotationId}`;
 
-  assert.equal((await fetch(url)).status, 401);
+  assert.equal((await request(url)).status, 401);
   for (const authorization of ['owner', 'editor']) {
-    const result = await fetch(url, { headers: { authorization } });
+    const result = await request(url, { headers: { authorization } });
     assert.equal(result.status, 200);
     assert.equal(result.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await result.json(), rotation);
   }
   for (const authorization of ['viewer', 'revoked', 'outsider']) {
-    assert.equal((await fetch(url, { headers: { authorization } })).status, 404);
+    assert.equal((await request(url, { headers: { authorization } })).status, 404);
   }
-  assert.equal((await fetch(url + 'invalid', { headers: { authorization: 'owner' } })).status, 400);
+  assert.equal((await request(url + 'invalid', { headers: { authorization: 'owner' } })).status, 400);
   const claimUrl = url + '/claim';
-  assert.equal((await fetch(claimUrl, { method: 'POST' })).status, 401);
-  const claim = await fetch(claimUrl, { method: 'POST', headers: { authorization: 'owner' } });
+  assert.equal((await request(claimUrl, { method: 'POST' })).status, 401);
+  const claim = await request(claimUrl, { method: 'POST', headers: { authorization: 'owner' } });
   assert.equal(claim.status, 503);
   assert.deepEqual(await claim.json(), { code: 'ROTATION_SERVICE_UNAVAILABLE' });
 });
 
-test('folder updates allow active owners and editors to change the name and description', async (t) => {
+test('folder updates allow active owners and editors to change the name and description', async () => {
   const folder = { folderId: 'A', name: 'Original' };
   const memberships = {
     owner: { status: 'ACTIVE', role: 'OWNER' },
@@ -379,11 +373,9 @@ test('folder updates allow active owners and editors to change the name and desc
       },
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}/api/v1/folders/A`;
-  const rename = (userId, body) => fetch(url, {
+  const request = createAppFetch(app);
+  const url = '/api/v1/folders/A';
+  const rename = (userId, body) => request(url, {
     method: 'PATCH',
     headers: {
       'content-type': 'application/json',

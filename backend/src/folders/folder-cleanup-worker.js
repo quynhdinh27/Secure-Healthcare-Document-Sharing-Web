@@ -422,12 +422,19 @@ async function sweepPendingObjectDeletions({
     const touchedDocs = new Map();
 
     for (const row of rows) {
-      // Global safety invariant: NEVER delete an object key still referenced by any Crypto_Revision row
-      // (FOR SHARE waits for any in-flight transaction committing storage_object_key).
-      const [[refRow]] = await lockConn.execute(
-        'SELECT 1 AS referenced FROM Crypto_Revision WHERE storage_object_key = ? LIMIT 1 FOR SHARE',
-        [row.objectKey],
-      );
+      // FOR SHARE waits for publishers. A retained signed history row is safe to
+      // clean only after KMDM removed its envelopes and switched to a newer revision.
+      const [[refRow]] = await lockConn.execute(`
+        SELECT 1 AS referenced FROM Crypto_Revision AS r
+        WHERE r.storage_object_key = ? AND (
+          r.status <> 'SUPERSEDED'
+          OR EXISTS (SELECT 1 FROM DEK_Envelope WHERE revision_id = r.revision_id)
+          OR NOT EXISTS (
+            SELECT 1 FROM Crypto_Revision AS live WHERE live.version_id = r.version_id
+              AND live.status = 'ACTIVE' AND live.revision_number > r.revision_number
+          )
+        ) LIMIT 1 FOR SHARE
+      `, [row.objectKey]);
       if (refRow?.referenced) {
         await lockConn.execute(
           'DELETE FROM Pending_Object_Deletion WHERE storage_object_key = ?',

@@ -10,7 +10,13 @@ const { applyMigrations, getMigrationFiles } = require('../scripts/migrate.cjs')
 test('mysql-session-repository uses UTC_TIMESTAMP(3), DATE_FORMAT Z, field truncation, and unrevoked logout guard', async () => {
   const calls = [];
   const pool = {
+    async getConnection() {
+      return { execute: this.execute, async beginTransaction() {}, async commit() {}, async rollback() {}, release() {} };
+    },
     async execute(sql, params) {
+      if (sql.includes('FROM `User`') && sql.includes('FOR UPDATE')) {
+        return [[{ accountStatus: 'ACTIVE', passwordHash: 'verified-hash' }]];
+      }
       calls.push({ sql, params });
       if (sql.includes('UPDATE User_Session') && sql.includes('AND revoked_at IS NULL')) {
         return [{ affectedRows: 0 }];
@@ -47,6 +53,7 @@ test('mysql-session-repository uses UTC_TIMESTAMP(3), DATE_FORMAT Z, field trunc
     tokenHash: 'a'.repeat(64),
     csrfTokenHash: 'b'.repeat(64),
     ttlMs: 300_000,
+    expectedPasswordHash: 'verified-hash',
     ipAddress: '1'.repeat(60),
     userAgent: 'U'.repeat(300),
   });
@@ -188,4 +195,52 @@ test('migrate.cjs lists 000..008 and 015..018 in lexicographic order and applies
   assert.equal(first.applied.length, files.length);
   const second = await applyMigrations(mockConn);
   assert.equal(second.applied.length, 0);
+});
+
+test('MySQL password reset updates credentials, revokes sessions and audits in the same transaction', async () => {
+  const { createFakeMysql } = require('./helpers/fake-mysql');
+  const user = { userId: '7', updatedBy: '8', accountType: 'STAFF' };
+  const { pool, connection, events } = createFakeMysql((sql, args, calls) => {
+    if (sql === 'SELECT user_id FROM `User` WHERE user_id = ? FOR UPDATE') {
+      calls.push('lock user');
+      return [args[0] === user.userId ? [user] : []];
+    }
+    if (sql.startsWith('UPDATE `User` SET password_hash')) {
+      assert.deepEqual(args, ['new-password-hash', '8', '7']);
+      assert.match(sql, /updated_by = \?/);
+      calls.push('update password');
+      return [{ affectedRows: 1 }];
+    }
+    if (sql.startsWith('UPDATE User_Session')) {
+      assert.deepEqual(args, ['PASSWORD_RESET', '7']);
+      assert.match(sql, /WHERE user_id = \? AND revoked_at IS NULL/);
+      calls.push('revoke sessions');
+      return [{ affectedRows: 2 }];
+    }
+    assert.match(sql, /WHERE u.user_id = \?$/);
+    return [[user]];
+  });
+  const repository = createMysqlUserRepository(pool);
+  const input = { userId: '7', actorId: '8', passwordHash: 'new-password-hash' };
+  const recordAudit = (executor) => {
+    assert.equal(executor, connection);
+    events.push('audit');
+  };
+  assert.equal((await repository.resetPassword({ ...input, recordAudit })).user.updatedBy, '8');
+  assert.deepEqual(events.splice(0), ['begin', 'lock user', 'update password', 'revoke sessions', 'audit', 'commit', 'release']);
+  await assert.rejects(repository.resetPassword({
+    ...input, recordAudit: () => { throw new Error('audit unavailable'); },
+  }), /audit unavailable/);
+  assert.deepEqual(events.splice(0), ['begin', 'lock user', 'update password', 'revoke sessions', 'rollback', 'release']);
+  assert.deepEqual(await repository.resetPassword({ ...input, userId: '404', recordAudit }), { code: 'USER_NOT_FOUND' });
+  assert.deepEqual(events, ['begin', 'lock user', 'rollback', 'release']);
+});
+
+test('migration 023 keeps the rotation policy FK indexed while allowing separate incidents', async () => {
+  const sql = await fs.readFile(path.join(__dirname, '../migrations/023_complete_devices_compromise_and_sessions.sql'), 'utf8');
+  const index = sql.indexOf('ADD KEY ix_folder_rotation_policy (folder_id, policy_version)');
+  assert.ok(index > 0 && sql.indexOf('DROP INDEX uq_folder_rotation_policy') > index);
+  assert.match(sql, /MODIFY COLUMN action ENUM\('ADD_MEMBER', 'CHANGE_ROLE', 'REVOKE_MEMBER', 'KEY_COMPROMISE'\)/);
+  assert.match(sql, /UNIQUE KEY uq_folder_rotation_incident \(compromise_key_id, folder_id\)/);
+  assert.match(sql, /FOREIGN KEY \(device_id\) REFERENCES User_Device \(device_id\)/);
 });

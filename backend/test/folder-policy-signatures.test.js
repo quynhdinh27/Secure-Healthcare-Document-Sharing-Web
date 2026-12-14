@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { webcrypto } = require('node:crypto');
 const { test } = require('node:test');
 const canonicalize = require('canonicalize');
-const { createFolderPolicyVerifiers } = require('../src/kmdm/policy/folder-policy-signatures');
+const { createFolderPolicyVerifiers } = require('../src/kmdm/policy-signatures');
 
 test('folder policy accepts browser signatures bound to the owner and the exact policy', async () => {
   const { subtle } = webcrypto;

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { test } = require('node:test');
-const { verifyDocumentUpload } = require('../src/kmdm/verification/document-manifest');
+const { verifyDocumentUpload } = require('../src/kmdm/manifest');
 const { createSignedUpload, createSigner, createUploadContextFixture, sha256Hex } = require('./helpers/document-fixtures');
 
 async function validUpload() {

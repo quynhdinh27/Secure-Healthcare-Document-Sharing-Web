@@ -1,8 +1,9 @@
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
-const { sha256Hex } = require('../verification/document-manifest');
+const { sha256Hex } = require('../manifest');
 const { createUploadBudget } = require('../../upload-budget');
+const { parseRotationRetry } = require('../../../../shared/kmdm/rotation-retry.mjs');
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isUUID = (value) => typeof value === 'string' && UUID.test(value);
@@ -20,15 +21,29 @@ function sendResult(response, result, success = 200) {
   return response.status(result.code ? statusByCode[result.code] ?? 409 : success).json(result);
 }
 
-function createRotationRetryHandler({ repository, auditService }) {
+function createRotationRetryHandler({ repository, verifyReauth, auditService }) {
   return async (request, response) => {
-    if (typeof repository?.retryFailed !== 'function') {
+    if (await verifyReauth?.(request) !== true) {
+      return response.status(403).json({ code: 'REAUTHENTICATION_REQUIRED' });
+    }
+    // A non-JSON payload must never silently become a bodyless FAILED retry.
+    const unparsed = request.body === undefined && (Number(request.get('content-length')) > 0 || request.get('transfer-encoding'));
+    const input = unparsed ? null : parseRotationRetry(request.body);
+    if (!input) return response.status(400).json({ code: 'INVALID_ROTATION_REJECTION' });
+    const { generation, rejectedItemIds, reason } = input;
+    const retry = rejectedItemIds ? repository?.rejectStaged : repository?.retryFailed;
+    if (typeof retry !== 'function') {
       return response.status(503).json({ code: 'ROTATION_SERVICE_UNAVAILABLE' });
     }
     const userId = String(request.user.id);
     const { rotationId } = request.params;
-    const result = await repository.retryFailed({ userId, rotationId });
+    const result = await retry({ userId, rotationId, generation, rejectedItemIds });
     if (!result.code && auditService?.record) {
+      // A free-text reason can contain patient information. Bind it to the decision without logging it.
+      const details = rejectedItemIds ? {
+        action: 'REJECT_STAGED_RESULTS', generation, rejectedItemCount: rejectedItemIds.length,
+        rejectionSha256: sha256Hex(JSON.stringify([rotationId, generation, rejectedItemIds, reason])),
+      } : null;
       await auditService.record({
         actorId: userId,
         actionType: 'ROTATION_RETRIED',
@@ -36,6 +51,7 @@ function createRotationRetryHandler({ repository, auditService }) {
         targetId: rotationId,
         folderId: result.folderId,
         result: 'SUCCESS',
+        details,
         ipAddress: request.ip ?? null,
       }).catch((error) => {
         console.error(`Audit write failed (ROTATION_RETRIED): ${error?.message ?? error}`);

@@ -4,7 +4,7 @@ const canonicalize = require('canonicalize');
 const { signPayload } = require('./dev-accounts.cjs');
 const { prepareUpload, sha256Hex, verifyAndDecrypt } = require('./dev-document-client.cjs');
 
-async function completeRotation({ call, owner, executor, rotationId, checkGuards = false }) {
+async function prepareRotation({ call, owner, executor, rotationId, checkGuards = false }) {
   const path = `/key-rotations/${rotationId}`;
   const claim = await call(path + '/claim', executor.userId, 200, { method: 'POST' });
   const generation = '?generation=' + claim.generation;
@@ -80,6 +80,12 @@ async function completeRotation({ call, owner, executor, rotationId, checkGuards
     assert.equal(invalid.code, 'INVALID_SIGNATURE');
   }
   const signature = await signPayload(owner.keys.signing.privateJwk, record);
+  return { generation: claim.generation, results, signature, endpoint };
+}
+
+async function completeRotation(options) {
+  const { call, owner } = options;
+  const { results, signature, endpoint } = await prepareRotation(options);
   const commit = await call(endpoint('/commit'), owner.userId, 200, { method: 'POST', body: { signature } });
   assert.equal(commit.status, 'COMPLETED');
   const retried = await call(endpoint('/commit'), owner.userId, 200, { method: 'POST', body: { signature } });
@@ -87,4 +93,4 @@ async function completeRotation({ call, owner, executor, rotationId, checkGuards
   return results;
 }
 
-module.exports = { completeRotation };
+module.exports = { prepareRotation, completeRotation };

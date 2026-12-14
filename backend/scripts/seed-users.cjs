@@ -1,3 +1,4 @@
+const names = require('../../shared/demo-names.json');
 const { hashPassword } = require('../src/auth/password');
 const { loadConfig, loadDotEnv } = require('../src/config');
 
@@ -12,7 +13,7 @@ const DEFAULT_DEPARTMENTS = Object.freeze([
 const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   {
     email: 'admin1@hospital.local',
-    fullName: 'System Admin One',
+    fullName: names['admin1'],
     accountType: 'ADMIN',
     accountStatus: 'ACTIVE',
     departmentCode: null,
@@ -20,7 +21,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'admin2@hospital.local',
-    fullName: 'System Admin Two',
+    fullName: names['admin2'],
     accountType: 'ADMIN',
     accountStatus: 'ACTIVE',
     departmentCode: null,
@@ -28,7 +29,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'doctor.cardio1@hospital.local',
-    fullName: 'Dr. Cardiology One',
+    fullName: names['doctor.cardio1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'CARDIOLOGY',
@@ -36,7 +37,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'doctor.cardio2@hospital.local',
-    fullName: 'Dr. Cardiology Two',
+    fullName: names['doctor.cardio2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'CARDIOLOGY',
@@ -44,7 +45,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'doctor.onco1@hospital.local',
-    fullName: 'Dr. Oncology One',
+    fullName: names['doctor.onco1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'ONCOLOGY',
@@ -52,7 +53,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'doctor.onco2@hospital.local',
-    fullName: 'Dr. Oncology Two',
+    fullName: names['doctor.onco2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'ONCOLOGY',
@@ -60,7 +61,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'nurse.cardio1@hospital.local',
-    fullName: 'Nurse Cardiology One',
+    fullName: names['nurse.cardio1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'CARDIOLOGY',
@@ -68,7 +69,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'nurse.cardio2@hospital.local',
-    fullName: 'Nurse Cardiology Two',
+    fullName: names['nurse.cardio2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'CARDIOLOGY',
@@ -76,7 +77,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'radiologist1@hospital.local',
-    fullName: 'Dr. Radiology One',
+    fullName: names['radiologist1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'RADIOLOGY',
@@ -84,7 +85,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'radiologist2@hospital.local',
-    fullName: 'Dr. Radiology Two',
+    fullName: names['radiologist2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'RADIOLOGY',
@@ -92,7 +93,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'pediatrician1@hospital.local',
-    fullName: 'Dr. Pediatrics One',
+    fullName: names['pediatrician1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'PEDIATRICS',
@@ -100,7 +101,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'pediatrician2@hospital.local',
-    fullName: 'Dr. Pediatrics Two',
+    fullName: names['pediatrician2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'PEDIATRICS',
@@ -108,7 +109,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'staff.general1@hospital.local',
-    fullName: 'Staff General One',
+    fullName: names['staff.general1'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'GENERAL_MEDICINE',
@@ -116,7 +117,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'staff.general2@hospital.local',
-    fullName: 'Staff General Two',
+    fullName: names['staff.general2'],
     accountType: 'STAFF',
     accountStatus: 'ACTIVE',
     departmentCode: 'GENERAL_MEDICINE',
@@ -124,7 +125,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'disabled.staff@hospital.local',
-    fullName: 'Disabled Staff Account',
+    fullName: names['disabled.staff'],
     accountType: 'STAFF',
     accountStatus: 'DISABLED',
     departmentCode: 'GENERAL_MEDICINE',
@@ -132,7 +133,7 @@ const DEFAULT_SEED_ACCOUNTS = Object.freeze([
   },
   {
     email: 'disabled.admin@hospital.local',
-    fullName: 'Disabled Admin Account',
+    fullName: names['disabled.admin'],
     accountType: 'ADMIN',
     accountStatus: 'DISABLED',
     departmentCode: null,

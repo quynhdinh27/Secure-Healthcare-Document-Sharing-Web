@@ -66,6 +66,7 @@ test('rotation claim and renewal enforce current membership, source access and l
         return [{ affectedRows: 1 }];
       }
       if (sql.includes('COUNT(r.revision_id)')) return [[{ total: 2, done: 1 }]];
+      if (sql.includes('AS obsoleteRevision')) return [[]];
       assert.match(sql, /SELECT generation/);
       return [[{ generation: job.generation, leaseExpiresAt: job.leaseExpiresAt }]];
     },
@@ -117,7 +118,7 @@ test('rename checks the current membership under lock before issuing a write', a
       assert.match(sql, /FOR UPDATE$/);
       assert.deepEqual(parameters, ['editor', 'folder-a']);
       calls.push('check');
-      return [[{ role: 'VIEWER' }]];
+      return [[{ role: 'VIEWER', status: 'ACTIVE' }]];
     },
     async rollback() { calls.push('rollback'); },
     release() { calls.push('release'); },
@@ -134,7 +135,7 @@ test('rename rolls back and releases the connection if the update fails', async 
   const connection = {
     async beginTransaction() {},
     async execute(sql, parameters) {
-      if (sql.endsWith('FOR UPDATE')) return [[{ name: 'Old', role: 'EDITOR' }]];
+      if (sql.endsWith('FOR UPDATE')) return [[{ name: 'Old', role: 'EDITOR', status: 'ACTIVE' }]];
       assert.match(sql, /^UPDATE Treatment_Folder/);
       assert.deepEqual(parameters, ['New', 'folder-a']);
       throw failure;
@@ -176,18 +177,19 @@ test('folder description updates leave the existing name intact', async () => {
   assert.deepEqual(calls, ['begin', 'lock', 'write', 'read', 'commit', 'release']);
 });
 
-test('create folder rejects an unverified policy and saves a verified folder for the authenticated owner', async (t) => {
+test('create folder rejects an unverified policy and saves a verified folder for the authenticated owner', async () => {
   const { createApp } = require('../src/server');
-  const { once } = require('node:events');
+  const { createAppFetch } = require('./helpers/app-fetch');
   const folderId = '0dab1340-76c0-4d03-8f77-3b743d187453';
-  const payload = { folderId, name: 'First folder', patientRef: 'p1', treatmentReference: 'e1', signedPolicy: { proof: 'fixture' } };
+  const metadata = { folderId, name: 'First folder', patientRef: 'p1', treatmentReference: 'e1' };
+  const payload = { ...metadata, description: '  Hội chẩn liên khoa  ', signedPolicy: { proof: 'fixture' } };
   const events = [];
   let policyValid = false;
   const connection = {
     async beginTransaction() { events.push('begin'); },
     async execute(sql, args) {
       if (sql.includes('INSERT INTO Treatment_Folder')) {
-        assert.deepEqual(args, [folderId, 'First folder', 'p1', 'e1']);
+        assert.deepEqual(args, [folderId, 'First folder', 'p1', 'e1', 'Hội chẩn liên khoa']);
         events.push('folder');
       } else if (sql.includes('INSERT INTO Folder_Membership')) {
         assert.match(sql, /'OWNER'/);
@@ -198,7 +200,7 @@ test('create folder rejects an unverified policy and saves a verified folder for
         events.push('policy');
       } else {
         assert.deepEqual(args, ['7', folderId]);
-        return [[{ folderId, name: 'First folder', role: 'OWNER', status: 'ACTIVE' }]];
+        return [[{ folderId, name: 'First folder', description: 'Hội chẩn liên khoa', role: 'OWNER', status: 'ACTIVE' }]];
       }
     },
     async rollback() { events.push('rollback'); },
@@ -213,22 +215,23 @@ test('create folder rejects an unverified policy and saves a verified folder for
     mysqlPool: { async getConnection() { return connection; } },
     async verifyInitialFolderPolicy(input) {
       assert.equal(input.connection, connection);
-      assert.equal(input.folder.folderId, folderId);
+      assert.deepEqual(input.folder, metadata);
       assert.equal(input.ownerId, '7');
       assert.equal(input.policyVersion, 1);
       return policyValid;
     },
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const url = `http://127.0.0.1:${server.address().port}/api/v1/folders`;
-  const create = () => fetch(url, {
+  const request = createAppFetch(app);
+  const url = '/api/v1/folders';
+  const create = (body = payload) => request(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
 
+  assert.equal((await create({ ...payload, description: 'x'.repeat(1001) })).status, 400);
+  assert.equal((await create({ ...payload, description: 42 })).status, 400);
+  assert.deepEqual(events, []);
   assert.equal((await create()).status, 422);
   assert.deepEqual(events, ['begin', 'rollback', 'release']);
   events.length = 0;
@@ -237,7 +240,9 @@ test('create folder rejects an unverified policy and saves a verified folder for
   const created = await create();
   assert.equal(created.status, 201);
   assert.equal(created.headers.get('location'), '/api/v1/folders/' + folderId);
-  assert.deepEqual(await created.json(), { folderId, name: 'First folder', role: 'OWNER', policyVersion: 1 });
+  assert.deepEqual(await created.json(), {
+    folderId, name: 'First folder', description: 'Hội chẩn liên khoa', role: 'OWNER', policyVersion: 1,
+  });
   assert.deepEqual(events, ['begin', 'folder', 'owner', 'policy', 'commit', 'release']);
 });
 
@@ -291,16 +296,22 @@ test('member revocation commits policy and rotation together and rolls back if r
     async beginTransaction() { events.push('begin'); },
     async execute(sql, args) {
       if (sql.includes('FROM Treatment_Folder')) return [[{ folder_id: 'A' }]];
+      if (sql.includes('AS hasDocuments')) {
+        assert.match(sql, /AS missingKey/);
+        assert.deepEqual(args, ['A', 'A']);
+        return [[{ hasDocuments: 1, missingKey: 0 }]];
+      }
+      if (sql.includes('FROM Folder_Membership') && sql.includes('AND membership_id = ?')) {
+        assert.match(sql, /status = 'ACTIVE' AND role <> 'OWNER' FOR UPDATE/);
+        assert.deepEqual(args, ['A', '2']);
+        return [[{ userId: '8', role: 'VIEWER' }]];
+      }
       if (sql.includes('FROM Folder_Membership')) {
         assert.match(sql, /role = 'OWNER' AND status = 'ACTIVE' FOR UPDATE/);
         return [args[1] === '7' ? [{ membershipId: '1' }] : []];
       }
       if (sql.includes('FROM Folder_Policy_Context')) return [[{ payload: context, expired }]];
       if (sql.includes('MAX(policy_version)')) return [[{ version: 1 }]];
-      if (sql.includes('AS hasDocuments')) {
-        assert.deepEqual(args, ['A']);
-        return [[{ hasDocuments: 1 }]];
-      }
       if (sql.startsWith('UPDATE Folder_Membership')) {
         assert.deepEqual(args, ['7', 'A', '2']);
         events.push('revoke');
@@ -360,4 +371,108 @@ test('member revocation commits policy and rotation together and rolls back if r
   expired = true;
   assert.deepEqual(await repository.applyMemberChange(input), { code: 'POLICY_CONTEXT_INVALID' });
   assert.deepEqual(events, ['begin', 'rollback', 'release']);
+});
+
+test('active members see the current key session but only the Owner sees session history', async () => {
+  const { createApp } = require('../src/server');
+  const { createAppFetch } = require('./helpers/app-fetch');
+  const { createFakeMysql } = require('./helpers/fake-mysql');
+  const folderId = '0dab1340-76c0-4d03-8f77-3b743d187453';
+  const updatedAt = '2026-12-01T12:00:00.000Z';
+  const base = { folderId, policyVersion: 2, updatedAt, action: 'KEY_COMPROMISE' };
+  const rows = [
+    { ...base, rotationId: 'newest', rotationStatus: 'WAITING_FOR_KEY' },
+    { ...base, rotationId: 'previous', rotationStatus: 'CANCELLED' },
+    { ...base, policyVersion: 1, action: null, rotationId: null, rotationStatus: null },
+  ];
+  const { pool } = createFakeMysql((sql, [userId, id]) => {
+    assert.equal(id, folderId);
+    const current = sql.endsWith('LIMIT 1');
+    assert.match(sql, /m\.user_id = \? AND m\.status = 'ACTIVE'/);
+    assert.match(sql, current
+      ? /AND m\.role IN \('OWNER', 'EDITOR', 'VIEWER'\)/
+      : /AND m\.role IN \('OWNER'\)/);
+    assert.match(sql, /NOT EXISTS \(SELECT 1 FROM Folder_Deletion_Operation/);
+    assert.match(sql, /ORDER BY p.policy_version DESC, j.created_at DESC, j.rotation_id DESC/);
+    if (userId === '12' || (!current && userId !== '1')) return [[]];
+    return [rows.slice(0, current ? 1 : undefined)];
+  });
+  const request = createAppFetch(createApp({
+    mysqlPool: pool,
+    authenticate(req, _res, next) {
+      if (req.get('x-test-user')) req.user = { id: req.get('x-test-user') };
+      next();
+    },
+  }));
+  const url = `/api/v1/folders/${folderId}/key-sessions`;
+  const owner = { headers: { 'x-test-user': '1' } };
+  const editor = { headers: { 'x-test-user': '4' } };
+  const viewer = { headers: { 'x-test-user': '7' } };
+  const nonMember = { headers: { 'x-test-user': '12' } };
+  for (const path of [url, url + '/current']) {
+    assert.equal((await request(path)).status, 401);
+    assert.equal((await request(path, nonMember)).status, 403);
+  }
+  const latest = {
+    ...base, sessionId: 'newest', rotationId: 'newest', state: 'WAITING_FOR_KEY', status: 'WAITING_FOR_KEY',
+  };
+  for (const member of [owner, editor, viewer]) {
+    const current = await request(url + '/current', member);
+    assert.equal(current.status, 200);
+    assert.deepEqual(await current.json(), latest);
+  }
+  for (const member of [editor, viewer]) {
+    const denied = await request(url, member);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { code: 'FORBIDDEN' });
+  }
+  const history = await request(url, owner);
+  assert.equal(history.status, 200);
+  assert.deepEqual(await history.json(), { keySessions: [
+    latest,
+    { ...base, sessionId: 'previous', rotationId: 'previous', state: 'CANCELLED', status: 'CANCELLED' },
+    { folderId, policyVersion: 1, sessionId: folderId, rotationId: null, state: 'READY',
+      status: 'COMPLETED', action: null, updatedAt },
+  ] });
+  rows.splice(0, 2);
+  const initial = await (await request(url + '/current', viewer)).json();
+  assert.equal(initial.sessionId, folderId);
+  rows[0] = {
+    ...rows[0], rotationId: 'policy-one-rotation', rotationStatus: 'WAITING_FOR_KEY',
+    policyCreatedAt: updatedAt, updatedAt: '2026-12-02T00:00:00.000Z', action: 'KEY_COMPROMISE',
+  };
+  assert.equal((await (await request(url + '/current', viewer)).json()).sessionId, 'policy-one-rotation');
+  const rotated = await (await request(url, owner)).json();
+  assert.deepEqual(rotated.keySessions.map(({ sessionId }) => sessionId), ['policy-one-rotation', folderId]);
+  assert.deepEqual(rotated.keySessions.at(-1), initial);
+});
+
+test('deletion operation status exposes retry timing only to the requester', async () => {
+  const { createApp } = require('../src/server');
+  const { createAppFetch } = require('./helpers/app-fetch');
+  const { createFakeMysql } = require('./helpers/fake-mysql');
+  const operation = {
+    operationId: 'operation', folderId: 'folder', status: 'FAILED',
+    createdAt: '2026-12-01T12:00:00.000Z', updatedAt: '2026-12-01T12:01:00.000Z',
+    attemptCount: 2, nextRetryAt: '2026-12-01T12:03:00.000Z',
+  };
+  const { pool } = createFakeMysql((sql, [id, userId]) => {
+    assert.equal(id, operation.operationId);
+    assert.match(sql, /COALESCE\(updated_at, created_at\) AS updatedAt/);
+    assert.match(sql, /attempt_count AS attemptCount, next_retry_at AS nextRetryAt/);
+    assert.match(sql, /WHERE operation_id = \? AND requested_by = \?/);
+    return [userId === '7' ? [operation] : []];
+  });
+  const request = createAppFetch(createApp({
+    mysqlPool: pool,
+    authenticate(req, _res, next) {
+      req.user = { id: req.get('x-test-user') };
+      next();
+    },
+  }));
+  const url = '/api/v1/operations/operation';
+  const allowed = await request(url, { headers: { 'x-test-user': '7' } });
+  assert.equal(allowed.status, 200);
+  assert.deepEqual(await allowed.json(), operation);
+  assert.equal((await request(url, { headers: { 'x-test-user': '8' } })).status, 404);
 });

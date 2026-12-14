@@ -1,10 +1,10 @@
 // Mỗi hàm tương ứng 1 handler trong API_AND_FUNCTION_NAMES.md.
 import { request as r, rootGet, USE_MOCK } from './client';
-import { asList, asPage } from './normalize';
+import { asList, asPage, nOperation } from './normalize';
 import { base64url } from '../crypto/encoding';
-import { DEFAULT_DEPARTMENTS } from '../utils/constants';
 
-const list = (p) => p.then(asList);
+const list = (p, key) => p.then((res) => asList(res, key));
+const listDevices = () => list(r('GET', '/users/me/devices'), 'devices');
 const page = (p, key) => p.then((res) => asPage(res, key));
 const b64json = (o) => base64url(new TextEncoder().encode(JSON.stringify(o)));
 
@@ -18,12 +18,12 @@ export const api = {
     ...opts, body: { password },
   }),
   searchStaff: (query) => list(r('GET', '/users', { query: { query } })),
-  listDepartments: () => (USE_MOCK ? Promise.resolve(DEFAULT_DEPARTMENTS) : list(r('GET', '/departments'))),
+  listDepartments: () => list(r('GET', '/departments'), 'departments'),
 
   // 2. Folders & members
-  listFolders: () => list(r('GET', '/folders')),
+  listFolders: () => list(r('GET', '/folders', { query: { include: 'capabilities' } })),
   createFolder: (body) => r('POST', '/folders', { body }),
-  getFolder: (id) => r('GET', `/folders/${id}`),
+  getFolder: (id) => r('GET', `/folders/${id}`, { query: { include: 'capabilities' } }),
   updateFolder: (id, body) => r('PATCH', `/folders/${id}`, { body }),
   deleteFolder: (id, opts = {}) => r('DELETE', `/folders/${id}`, opts),
   listFolderMembers: (id) => list(r('GET', `/folders/${id}/members`)),
@@ -63,7 +63,7 @@ export const api = {
     authEpoch: opts.authEpoch,
   }),
   getCurrentKeySession: (id) => r('GET', `/folders/${id}/key-sessions/current`),
-  listKeySessions: (id) => list(r('GET', `/folders/${id}/key-sessions`)),
+  listKeySessions: (id) => list(r('GET', `/folders/${id}/key-sessions`), 'keySessions'),
 
   // 5. Keys & backup
   listMyKeys: (opts = {}) => list(r('GET', '/users/me/keys', opts)),
@@ -71,10 +71,12 @@ export const api = {
   activatePublicKey: (keyId, body, opts = {}) => r('POST', `/users/me/keys/${keyId}/activate`, { ...opts, body }),
   saveEncryptedKeyBackup: (keyId, body, opts = {}) => r('PUT', `/users/me/keys/${keyId}/backup`, { ...opts, body }),
   getEncryptedKeyBackup: (keyId, opts = {}) => r('GET', `/users/me/keys/${keyId}/backup`, opts),
+  reprotectKeyBackups: (body, opts = {}) => r('POST', '/users/me/keys/reprotect-backups', { ...opts, body }),
   reportKeyCompromise: (keyId, body, opts = {}) => r('POST', `/users/me/keys/${keyId}/compromise`, { ...opts, body }),
 
   // 6. Devices
-  listMyDevices: () => list(r('GET', '/users/me/devices')),
+  listDevices,
+  listMyDevices: listDevices,
   registerDevice: (body, opts = {}) => r('POST', '/users/me/devices', { ...opts, body }),
   revokeDevice: (id, opts = {}) => r('DELETE', `/users/me/devices/${id}`, opts),
 
@@ -137,20 +139,37 @@ export const api = {
   // 8. Audit & operations
   listAuditEvents: (query) => list(r('GET', '/audit-events', { query })),
   listAuditEventsPage: (query) => page(r('GET', '/audit-events', { query }), 'events'),
-  getOperation: (id) => r('GET', `/operations/${id}`),
+  getOperation: (id, opts = {}) => r('GET', `/operations/${id}`, opts).then(nOperation),
 
   // 9. Health (root, không prefix)
   getLiveness: () => rootGet('/health/live'),
   getReadiness: () => rootGet('/health/ready'),
 
-  // 10. Dashboard
+  // 10. Dashboard & clinical utilities
   getDashboardSummary: () => r('GET', '/dashboard/summary'),
+  globalSearch: (q, opts = {}) => r('GET', '/search', {
+    query: { q, ...(opts.limit ? { limit: opts.limit } : {}) },
+    signal: opts.signal,
+  }),
+  listNotifications: (query, opts = {}) => r('GET', '/notifications', { query, signal: opts.signal }),
+  markNotificationRead: (id) => r('PATCH', `/notifications/${id}/read`),
+  markAllNotificationsRead: () => r('POST', '/notifications/read-all'),
+  listDocumentNotes: (docId, opts = {}) => r('GET', `/documents/${docId}/notes`, opts),
+  createDocumentNote: (docId, body) => r('POST', `/documents/${docId}/notes`, { body: { body } }),
+  deleteDocumentNote: (docId, noteId) => r('DELETE', `/documents/${docId}/notes/${noteId}`),
 
   // 11. Admin
-  listAdminUsers: (query) => list(r('GET', '/admin/users', { query })),
+  getAdminAnalytics: (days = 14, opts = {}) => r('GET', '/admin/analytics', { query: { days }, signal: opts.signal }),
+  listAdminUsers: (query, opts = {}) => list(r('GET', '/admin/users', { query, signal: opts.signal, authEpoch: opts.authEpoch })),
   listAdminUsersPage: (query) => page(r('GET', '/admin/users', { query }), 'users'),
   createAdminUser: (body) => r('POST', '/admin/users', { body }),
   getAdminUser: (id) => r('GET', `/admin/users/${id}`),
   updateAdminUser: (id, body) => r('PATCH', `/admin/users/${id}`, { body }),
+  adminResetUserPassword: (id, body, opts = {}) => r('POST', `/admin/users/${id}/reset-password`, { ...opts, body }),
   updateAdminUserStatus: (id, body) => r('PATCH', `/admin/users/${id}/status`, { body }),
+  listAdminRotationsPage: (pageNum, opts = {}) => page(r('GET', '/admin/key-rotations', {
+    ...(pageNum ? { query: { page: pageNum } } : {}),
+    signal: opts.signal,
+    authEpoch: opts.authEpoch,
+  }), 'rotations'),
 };

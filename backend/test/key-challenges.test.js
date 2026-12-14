@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash, webcrypto } = require('node:crypto');
 const { test } = require('node:test');
-const { issueKeyChallenge, verifyKeyChallenge } = require('../src/kmdm/keys/key-challenges');
+const { issueKeyChallenge, verifyKeyChallenge } = require('../src/kmdm/registry/key-challenges');
 
 const userId = '17';
 const keyId = 'test-key';

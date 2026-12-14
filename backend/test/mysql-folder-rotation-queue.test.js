@@ -5,13 +5,13 @@ const { queueMysqlFolderRotation } = require('../src/kmdm/rotations/mysql-folder
 const { createFakeMysql } = require('./helpers/fake-mysql');
 
 test('membership changes settle rotations only when a folder has no documents', async () => {
-  for (const [hasDocuments, status] of [[0, 'COMPLETED'], [1, 'PENDING']]) {
+  for (const [hasDocuments, missingKey, status] of [[0, 0, 'COMPLETED'], [1, 0, 'PENDING'], [1, 1, 'WAITING_FOR_KEY']]) {
     const statements = [];
     const { connection } = createFakeMysql((sql, args) => {
       statements.push(sql.split(' ').slice(0, 2).join(' '));
       if (sql.startsWith('SELECT EXISTS')) {
-        assert.deepEqual(args, ['folder']);
-        return [[{ hasDocuments }]];
+        assert.deepEqual(args, ['folder', 'folder']);
+        return [[{ hasDocuments, missingKey }]];
       }
       if (sql.startsWith('INSERT')) {
         assert.match(sql, /IF\(\? = 'COMPLETED', UTC_TIMESTAMP\(3\), NULL\)/);

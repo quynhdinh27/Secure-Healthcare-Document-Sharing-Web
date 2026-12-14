@@ -2,44 +2,45 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { USE_MOCK } from '../api/client';
-import { KEYS_CHANGED_EVENT } from '../services/vault';
-import { getDeviceAccess, SECURITY_ACTION } from './deviceAccess';
 import { Icon } from './Icons';
-import { MedShareLogo } from './MedShareLogo';
+import { Initials, MedKeyLogo } from './MedKey';
 import { useToast } from './Providers';
-import { useSuspendToasts } from './ui';
+import { Notice, useSuspendToasts } from './ui';
+import { RecoveryDialog } from './DocumentRecovery';
+import { useDeviceAccess } from './DeviceAccessProvider';
+import GlobalSearchModal from './GlobalSearchModal';
+import NotificationsPopover from './NotificationsPopover';
 
-const STAFF = [
-  { to: '/dashboard', label: 'Dashboard', icon: 'dashboard', on: (p) => p.startsWith('/dashboard') },
-  { to: '/folders', label: 'Treatment folders', icon: 'folder', on: (p) => p.startsWith('/folders') && !p.endsWith('/members') },
-  { to: '/members', label: 'Members', icon: 'users', on: (p) => p === '/members' || p.endsWith('/members') },
-  { to: '/security', label: 'Security & keys', icon: 'key', on: (p) => p.startsWith('/security') },
-  { to: '/audit', label: 'Audit log', icon: 'activity', on: (p) => p.startsWith('/audit') },
+const STAFF_NAV = [
+  { to: '/home', label: 'Overview', icon: 'dashboard', on: (p) => p === '/home' },
+  { to: '/folders', label: 'Treatment folders', icon: 'folder', on: (p) => p.startsWith('/folders') },
+  { to: '/history', label: 'History', icon: 'clock', on: (p) => p.startsWith('/history') },
 ];
 
-const ADMIN = [
-  { to: '/admin/accounts', label: 'Hospital accounts', icon: 'users', on: (p) => p.startsWith('/admin/accounts') },
-  { to: '/admin/activity', label: 'Admin activity', icon: 'activity', on: (p) => p.startsWith('/admin/activity') },
+const ADMIN_NAV = [
+  { to: '/admin/overview', label: 'Overview', icon: 'dashboard', on: (p) => p === '/admin/overview' },
+  { to: '/admin/accounts', label: 'Accounts', icon: 'users', on: (p) => p.startsWith('/admin/accounts') },
+  { to: '/admin/audit', label: 'Audit log', icon: 'activity', on: (p) => p.startsWith('/admin/audit') },
+  { to: '/admin/security', label: 'Security log', icon: 'shield', on: (p) => p.startsWith('/admin/security') },
 ];
-
-function initials(name) {
-  const cleaned = String(name || 'U').trim().replace(/^(dr\.?|nurse|prof\.?|mr\.?|mrs\.?|ms\.?)\s+/i, '');
-  const parts = (cleaned || String(name || 'U').trim()).split(/\s+/);
-  return (parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1]?.[0] || '' : '');
-}
 
 const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
+  const { status, independent, refresh } = useDeviceAccess();
+  const [dismissed, setDismissed] = useState(false);
+  const [unlockCount, setUnlockCount] = useState(0);
   const toast = useToast();
   const suspendToasts = useSuspendToasts();
   const { pathname, search, hash, key: locKey } = useLocation();
   const navType = useNavigationType();
+  const locked = !user.isAdmin && pathname !== '/account' && ['MISSING_LOCAL', 'NOT_SET_UP'].includes(status);
+  const setup = status === 'NOT_SET_UP';
   const locSig = `${locKey}|${pathname}|${search}|${hash}`;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 960 : false));
-  const [keyStatus, setKeyStatus] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
   const [signoutError, setSignoutError] = useState('');
 
@@ -56,9 +57,7 @@ export default function Layout({ children }) {
   const mountedRef = useRef(true);
   const mobileModalOpenRef = useRef(false);
   const signoutErrorRef = useRef('');
-  const keyCheckSeqRef = useRef(0);
 
-  const inAdmin = pathname.startsWith('/admin');
   const mobileModalOpen = isMobile && drawerOpen;
   mobileModalOpenRef.current = mobileModalOpen;
 
@@ -109,7 +108,6 @@ export default function Layout({ children }) {
     }
   }, [isMobile, drawerOpen]);
 
-  // Track mobile breakpoint and auto-close drawer when returning to desktop
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
     const mq = window.matchMedia('(max-width: 960px)');
@@ -152,20 +150,15 @@ export default function Layout({ children }) {
     };
   }, [scheduleHandoff, toast]);
 
-  // Initial workspace entry focus handoff (e.g. redirect after /login); preserve POP scroll restoration
   useEffect(() => {
     const initialNavType = navType;
     scheduleHandoff(() => {
-      if (initialNavType === 'POP') {
-        mainRef.current?.focus({ preventScroll: true });
-      } else {
-        focusMainAtTop();
-      }
+      if (initialNavType === 'POP') mainRef.current?.focus({ preventScroll: true });
+      else focusMainAtTop();
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Close drawer on any history/location transition; preserve browser scroll restoration on POP
   useEffect(() => {
     if (prevLocSigRef.current === locSig) return undefined;
     prevLocSigRef.current = locSig;
@@ -178,16 +171,12 @@ export default function Layout({ children }) {
       setDrawerOpen(false);
     }
     scheduleHandoff(() => {
-      if (isPop) {
-        mainRef.current?.focus({ preventScroll: true });
-      } else if (pathChanged || wasDrawerOpen) {
-        focusMainAtTop();
-      }
+      if (isPop) mainRef.current?.focus({ preventScroll: true });
+      else if (pathChanged || wasDrawerOpen) focusMainAtTop();
     });
     return undefined;
   }, [locSig, pathname, navType, drawerOpen, focusMainAtTop, scheduleHandoff]);
 
-  // Modal focus trap, body scroll lock, toast inerting, and Escape/restore handling on mobile drawer
   useEffect(() => {
     if (!mobileModalOpen) {
       if (wasOpenRef.current) {
@@ -211,13 +200,9 @@ export default function Layout({ children }) {
             }
           });
         } else if (reason === 'pop') {
-          scheduleHandoff(() => {
-            mainRef.current?.focus({ preventScroll: true });
-          });
+          scheduleHandoff(() => mainRef.current?.focus({ preventScroll: true }));
         } else if (reason === 'navigate') {
-          scheduleHandoff(() => {
-            focusMainAtTop();
-          });
+          scheduleHandoff(() => focusMainAtTop());
         }
       }
       return undefined;
@@ -225,16 +210,12 @@ export default function Layout({ children }) {
 
     wasOpenRef.current = true;
     const resumeToasts = suspendToasts();
-
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const focusRaf = requestAnimationFrame(() => {
-      if (closeBtnRef.current) {
-        closeBtnRef.current.focus();
-      } else {
-        sidebarRef.current?.querySelector(FOCUSABLE_SEL)?.focus();
-      }
+      if (closeBtnRef.current) closeBtnRef.current.focus();
+      else sidebarRef.current?.querySelector(FOCUSABLE_SEL)?.focus();
     });
 
     const onKeyDown = (e) => {
@@ -269,29 +250,6 @@ export default function Layout({ children }) {
     };
   }, [mobileModalOpen, dismissDrawer, suspendToasts, focusMainAtTop, scheduleHandoff, toast]);
 
-  const checkKeyStatus = useCallback(() => {
-    const seq = ++keyCheckSeqRef.current;
-    if (user?.isAdmin && inAdmin) {
-      setKeyStatus(null);
-      return;
-    }
-    getDeviceAccess(user?.id)
-      .then((res) => { if (keyCheckSeqRef.current === seq) setKeyStatus(res); })
-      .catch(() => { if (keyCheckSeqRef.current === seq) setKeyStatus('UNAVAILABLE'); });
-  }, [user?.id, user?.isAdmin, inAdmin]);
-
-  useEffect(() => {
-    checkKeyStatus();
-    return () => { keyCheckSeqRef.current += 1; };
-  }, [checkKeyStatus, pathname]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onKeysChanged = () => { checkKeyStatus(); };
-    window.addEventListener(KEYS_CHANGED_EVENT, onKeysChanged);
-    return () => window.removeEventListener(KEYS_CHANGED_EVENT, onKeysChanged);
-  }, [checkKeyStatus]);
-
   async function handleLogout() {
     if (signingOut) return;
     setSigningOut(true);
@@ -301,8 +259,8 @@ export default function Layout({ children }) {
       await logout();
     } catch (e) {
       const msg = e?.status
-        ? 'Sign-out failed. Your server session may still be active. Try signing out again.'
-        : 'Couldn’t confirm sign-out on the server. Your session may still be active. Reconnect and try again.';
+        ? 'Sign-out failed. Please try again.'
+        : 'Could not reach server to sign out. Please try again.';
       if (mountedRef.current && mobileModalOpenRef.current) {
         signoutErrorRef.current = msg;
         setSignoutError(msg);
@@ -315,11 +273,44 @@ export default function Layout({ children }) {
     }
   }
 
-  const navItems = inAdmin ? ADMIN : STAFF;
-  const sidebarHiddenOnMobile = isMobile && !drawerOpen;
+  useEffect(() => {
+    const onGlobalKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => {
+          const next = !prev;
+          // R2-16: Close mobile navigation drawer before opening search so only one modal owns keyboard focus.
+          if (next) setDrawerOpen(false);
+          return next;
+        });
+      }
+    };
+    document.addEventListener('keydown', onGlobalKey);
+    return () => document.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  const navItems = user.isAdmin ? ADMIN_NAV : STAFF_NAV;
+  const homePath = user.isAdmin ? '/admin/overview' : '/home';
+  const unitLabel = user.isAdmin ? 'Hospital IT · Administration' : (user.department ? `${user.department} Department` : 'Clinical Care');
+  const navigation = navItems.map((item) => (
+    <Link key={item.to} to={item.to} className={item.on(pathname) ? 'active' : ''}
+      aria-current={item.on(pathname) ? 'page' : undefined} onClick={onDrawerNavClick}>
+      <Icon name={item.icon} size={17} />
+      <span>{item.label}</span>
+    </Link>
+  ));
+  const profile = (
+    <>
+      <Initials name={user.name} />
+      <span className="mk-text">
+        <b>{user.name}</b>
+        <small>{[user.staffId, user.isAdmin ? 'Administrator' : (user.department || 'Clinical Staff')].filter(Boolean).join(' · ')}</small>
+      </span>
+    </>
+  );
 
   return (
-    <div className="shell">
+    <div className="mk-shell">
       <a
         href="#main-content"
         className="skip-link"
@@ -327,7 +318,7 @@ export default function Layout({ children }) {
         aria-hidden={mobileModalOpen || undefined}
         inert={mobileModalOpen ? '' : undefined}
       >
-        Skip to workspace content
+        Skip to content
       </a>
       <div
         className={drawerOpen ? 'drawer-backdrop open' : 'drawer-backdrop'}
@@ -335,21 +326,21 @@ export default function Layout({ children }) {
         aria-hidden="true"
       />
 
-      <aside
-        id="workspace-sidebar"
-        ref={sidebarRef}
-        className={drawerOpen ? 'sidebar open' : 'sidebar'}
-        role={mobileModalOpen ? 'dialog' : undefined}
-        aria-modal={mobileModalOpen ? 'true' : undefined}
-        aria-label="Workspace navigation"
-        aria-hidden={sidebarHiddenOnMobile || undefined}
-        inert={sidebarHiddenOnMobile ? '' : undefined}
-      >
-        <div className="brand">
-          <Link to="/" state={{ fromWorkspace: true }} className="brand-link" aria-label="MedShare overview" onClick={onDrawerNavClick}>
-            <MedShareLogo size={34} tone="light" />
-          </Link>
-          {isMobile && (
+      {isMobile && (
+        <aside
+          id="workspace-sidebar"
+          ref={sidebarRef}
+          className={drawerOpen ? 'sidebar open' : 'sidebar'}
+          role={mobileModalOpen ? 'dialog' : undefined}
+          aria-modal={mobileModalOpen ? 'true' : undefined}
+          aria-label="Hospital portal navigation"
+          aria-hidden={!drawerOpen || undefined}
+          inert={!drawerOpen ? '' : undefined}
+        >
+          <div className="brand">
+            <Link to={homePath} className="brand-link" onClick={onDrawerNavClick}>
+              <MedKeyLogo dark />
+            </Link>
             <button
               ref={closeBtnRef}
               type="button"
@@ -359,98 +350,109 @@ export default function Layout({ children }) {
             >
               <Icon name="x" size={18} />
             </button>
-          )}
-        </div>
-
-        <div className="nav-section">{inAdmin ? 'Hospital administration' : 'Clinical workspace'}</div>
-        <nav className="nav" aria-label="Main">
-          {navItems.map((item) => (
-            <Link
-              key={item.to}
-              to={item.to}
-              className={item.on(pathname) ? 'active' : ''}
-              aria-current={item.on(pathname) ? 'page' : undefined}
-              onClick={onDrawerNavClick}
-            >
-              <Icon name={item.icon} size={18} />
-              <span>{item.label}</span>
-            </Link>
-          ))}
-        </nav>
-
-        {user.isAdmin && (
-          <>
-            <div className="nav-section nav-section--spaced">Workspace mode</div>
-            <nav className="nav" aria-label="Workspace switch">
-              {inAdmin ? (
-                <Link to="/dashboard" onClick={onDrawerNavClick}>
-                  <Icon name="dashboard" size={18} />
-                  <span>Staff workspace</span>
-                </Link>
-              ) : (
-                <Link to="/admin/accounts" onClick={onDrawerNavClick}>
-                  <Icon name="admin" size={18} />
-                  <span>Admin console</span>
-                </Link>
-              )}
-            </nav>
-          </>
-        )}
-
-        <div className="sidebar-foot">
-          <div className="user-chip">
-            <div className="avatar" aria-hidden="true">{initials(user.name).toUpperCase()}</div>
-            <div className="user-chip-info">
-              <b>{user.name}</b>
-              <span>{user.isAdmin ? 'Hospital Administrator' : (user.department || 'Clinical staff')}</span>
-            </div>
           </div>
-          {signoutError && (
-            <div role="alert" className="sidebar-signout-alert">
-              <Icon name="x-circle" size={15} />
-              <span>{signoutError}</span>
-            </div>
-          )}
-          <button type="button" className="signout-btn" disabled={signingOut} onClick={handleLogout}>
-            <Icon name="logout" size={15} />
-            <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
-          </button>
-        </div>
-      </aside>
 
-      <div className="workspace-col" inert={mobileModalOpen ? '' : undefined}>
-        <header className={inAdmin && !USE_MOCK ? 'topbar topbar--mobile-only' : 'topbar'}>
-          <div className="topbar-left">
-            <button
-              ref={menuBtnRef}
-              type="button"
-              className="menu-btn"
-              aria-label="Open navigation menu"
-              aria-expanded={drawerOpen}
-              aria-controls="workspace-sidebar"
-              onClick={() => setDrawerOpen(true)}
-            >
-              <Icon name="menu" size={20} />
+          <div className="sidebar-unit">
+            <Icon name="building" size={14} />
+            <span>{unitLabel}</span>
+          </div>
+
+          <div className="nav-section-label">
+            {user.isAdmin ? 'System Administration' : 'Clinical Records'}
+          </div>
+
+          <nav className="nav" aria-label={user.isAdmin ? 'Administration' : 'Clinical workspace'}>
+            {navigation}
+          </nav>
+
+          <div className="sidebar-foot">
+            {user.isAdmin ? (
+              <div className="user-chip">{profile}</div>
+            ) : (
+              <Link to="/account" className={`user-chip user-chip--link${pathname.startsWith('/account') ? ' active' : ''}`}
+                onClick={onDrawerNavClick}>{profile}</Link>
+            )}
+            {signoutError && (
+              <div role="alert" className="sidebar-signout-alert">
+                <Icon name="x-circle" size={15} />
+                <span>{signoutError}</span>
+              </div>
+            )}
+            <button type="button" className="signout-btn" disabled={signingOut} onClick={handleLogout}>
+              <Icon name="logout" size={15} />
+              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
             </button>
-            {USE_MOCK && <span className="demo-label">Demo mode</span>}
           </div>
-          {!inAdmin && (
-            <div className="topbar-right">
-              {keyStatus === 'READY' && <span className="device-ready">Device ready</span>}
-              {SECURITY_ACTION[keyStatus] && (pathname === '/security' ? (
-                <span className="device-ready">{keyStatus === 'MISSING_LOCAL' ? 'Restore needed' : keyStatus === 'NOT_SET_UP' ? 'Setup needed' : 'Status unavailable'}</span>
-              ) : (
-                <Link className="device-action" to="/security" state={{ returnTo: pathname + search + hash }}>
-                  {keyStatus === 'MISSING_LOCAL' ? 'Restore access' : SECURITY_ACTION[keyStatus]}
-                </Link>
-              ))}
-              {!keyStatus && <span className="device-ready">Checking device…</span>}
-            </div>
-          )}
-        </header>
+        </aside>
+      )}
 
-        <main ref={mainRef} id="main-content" tabIndex={-1} className="main">{children ?? <Outlet />}</main>
+      <div inert={mobileModalOpen ? '' : undefined}>
+        <header className="mk-header">
+          <div className="mk-bar">
+            <Link className="mk-brand" to={homePath}><MedKeyLogo /></Link>
+            {!isMobile && (
+              <nav className="mk-nav" ref={sidebarRef} aria-label={user.isAdmin ? 'Administration' : 'Clinical workspace'}>
+                {navigation}
+              </nav>
+            )}
+            <div className="mk-tools">
+              {USE_MOCK && <span className="demo-label">Demo</span>}
+              <button type="button" className="mk-search"
+                onClick={() => { setDrawerOpen(false); setSearchOpen(true); }}
+                aria-label={user.isAdmin ? 'Search hospital accounts' : 'Search clinical records'}>
+                <Icon name="search" size={17} />
+                <span>{user.isAdmin ? 'Search accounts' : 'Search records'}</span>
+                <kbd>Ctrl K</kbd>
+              </button>
+              {!user.isAdmin && <NotificationsPopover />}
+              {isMobile ? (
+                <button ref={menuBtnRef} type="button" className="mk-square" aria-label="Open navigation menu"
+                  aria-expanded={drawerOpen} aria-controls="workspace-sidebar" onClick={() => setDrawerOpen(true)}>
+                  <Icon name="menu" size={21} />
+                </button>
+              ) : (
+                <>
+                  {user.isAdmin ? <div className="mk-profile">{profile}</div> : (
+                    <Link to="/account" aria-label={`${user.name} · Account & workstations`} title="Account & workstations" className="mk-profile"
+                      aria-current={pathname.startsWith('/account') ? 'page' : undefined}>{profile}</Link>
+                  )}
+                  <button type="button" className="mk-square" disabled={signingOut} onClick={handleLogout}
+                    title="Sign out" aria-label={signingOut ? 'Signing out…' : 'Sign out'}>
+                    <Icon name="logout" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+        <main ref={mainRef} id="main-content" tabIndex={-1} className="main mk-main">
+          {locked && (
+            <Notice tone="warn">
+              {status === 'MISSING_LOCAL' ? 'Document keys are locked in this tab.' : 'Document access setup is incomplete.'}
+              {' '}<Link to="/account" state={{ returnTo: pathname + search + hash }}>{setup ? 'Set up document access' : 'Restore document access'}</Link>
+            </Notice>
+          )}
+          {children ?? <Outlet key={unlockCount} context={{ isMobile }} />}
+        </main>
       </div>
+
+      {locked && !dismissed && (
+        <RecoveryDialog
+          key={locKey}
+          title={setup ? 'Set up document access' : 'Unlock document access'}
+          userId={user.id}
+          setup={setup}
+          independent={independent}
+          onClose={() => { setDismissed(true); refresh(); }}
+          onDone={() => {
+            setDismissed(true);
+            refresh();
+            setUnlockCount(count => count + 1);
+            toast('Document access unlocked in this tab.');
+          }}
+        />
+      )}
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} isAdmin={user.isAdmin} />
     </div>
   );
 }

@@ -3,10 +3,14 @@ import { decryptAesGcm, encryptAesGcm, importAesKey } from '../primitives/aes-gc
 
 export const backupProfile = Object.freeze({ algorithm: 'Argon2id', memoryKiB: 65536, iterations: 3, parallelism: 4, length: 32, version: 19 })
 
-function backupHeader(binding, salt, nonce) {
+export const LEGACY_BACKUP = 'medshare-private-key-backup/v1'
+export const PASSPHRASE_BACKUP = 'medshare-private-key-backup/v2'
+
+function backupHeader(binding, salt, nonce, format) {
+  if (format !== LEGACY_BACKUP && format !== PASSPHRASE_BACKUP) throw new Error('Unsupported backup format')
   requiredStrings(binding, ['userId', 'keyId', 'purpose', 'publicKeyFingerprint'])
   return {
-    format: 'medshare-private-key-backup/v1', userId: binding.userId, keyId: binding.keyId,
+    format, userId: binding.userId, keyId: binding.keyId,
     purpose: binding.purpose, publicKeyFingerprint: binding.publicKeyFingerprint,
     kdf: backupProfile, salt, nonce
   }
@@ -26,10 +30,10 @@ async function backupKey(passphrase, salt, deriveArgon2id) {
   }
 }
 
-export async function encryptBackup(pkcs8, { binding, passphrase, deriveArgon2id }) {
+export async function encryptBackup(pkcs8, { binding, passphrase, deriveArgon2id, format = LEGACY_BACKUP }) {
   const salt = crypto.getRandomValues(new Uint8Array(16))
   const nonce = crypto.getRandomValues(new Uint8Array(12))
-  const header = backupHeader(binding, base64url(salt), base64url(nonce))
+  const header = backupHeader(binding, base64url(salt), base64url(nonce), format)
   const key = await backupKey(passphrase, salt, deriveArgon2id)
   const ciphertext = await encryptAesGcm(key, nonce, canonicalBytes(header), pkcs8)
   return { ...header, ciphertext: base64url(ciphertext) }
@@ -37,7 +41,7 @@ export async function encryptBackup(pkcs8, { binding, passphrase, deriveArgon2id
 
 export async function decryptBackup(backup, { binding, passphrase, deriveArgon2id }) {
   const { ciphertext, ...header } = backup
-  const expected = backupHeader(binding, header.salt, header.nonce)
+  const expected = backupHeader(binding, header.salt, header.nonce, header.format)
   if (base64url(canonicalBytes(header)) !== base64url(canonicalBytes(expected))) {
     throw new Error('Backup profile or key binding mismatch')
   }

@@ -181,6 +181,27 @@ function createUserService({ userRepository, sessionRepository, auditService }) 
       return { user: safeUser };
     },
 
+    async resetAdminUserPassword({ actorId, userId, newPassword, ipAddress = null }) {
+      if (!isValidBigIntId(userId)) throw validationError('Invalid userId.');
+      if (!validatePasswordPolicy(newPassword)) {
+        throw validationError('newPassword must be a string between 8 and 128 characters.');
+      }
+      const passwordHash = await hashPassword(newPassword);
+      const result = await userRepository.resetPassword({
+        userId, passwordHash, actorId, revokeUserSessions: revokeHook,
+        recordAudit: (connection) => auditService.record({
+          actorId,
+          actionType: 'ACCOUNT_PASSWORD_RESET',
+          targetType: 'USER',
+          targetId: userId,
+          result: 'SUCCESS',
+          ipAddress,
+        }, connection),
+      });
+      if (result.code === 'USER_NOT_FOUND') throw notFound('USER_NOT_FOUND', 'User not found.');
+      return { reset: true, user: toSafeAdminUserDto(result.user) };
+    },
+
     async updateAdminUser({ actorId, userId, body, ipAddress = null }) {
       if (!isValidBigIntId(userId)) {
         throw validationError('Invalid userId.');

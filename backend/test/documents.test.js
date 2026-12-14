@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash, randomUUID } = require('node:crypto');
-const { once } = require('node:events');
+const { createAppFetch } = require('./helpers/app-fetch');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
 
@@ -26,7 +26,7 @@ function createMemoryStorage() {
   };
 }
 
-async function startApp(t, options) {
+function startApp(options) {
   const app = createApp({
     authenticate(request, _response, next) {
       const id = request.get('x-test-user');
@@ -35,11 +35,9 @@ async function startApp(t, options) {
     },
     ...options,
   });
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => server.close());
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
-  return (path, { user = '7', headers = {}, ...init } = {}) => fetch(base + path, {
+  const request = createAppFetch(app);
+  const base = '/api/v1';
+  return (path, { user = '7', headers = {}, ...init } = {}) => request(base + path, {
     ...init,
     headers: { ...(user ? { 'x-test-user': user } : {}), ...headers },
   });
@@ -61,21 +59,21 @@ function uploadForm({ ciphertext = Buffer.alloc(32, 1), manifest = {}, metadata 
   return form;
 }
 
-test('document routes require an authenticated user and configured services', async (t) => {
-  const call = await startApp(t, { documentRepository: {}, objectStorage: createMemoryStorage() });
+test('document routes require an authenticated user and configured services', async () => {
+  const call = startApp({ documentRepository: {}, objectStorage: createMemoryStorage() });
   const anonymous = await call(`/documents/${documentId}`, { user: null });
   assert.equal(anonymous.status, 401);
   assert.equal(anonymous.headers.get('cache-control'), 'no-store');
   assert.equal((await call('/documents/not-a-uuid')).status, 400);
-  const unconfigured = await startApp(t, { documentRepository: {} });
+  const unconfigured = startApp({ documentRepository: {} });
   const response = await unconfigured(`/documents/${documentId}`);
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { code: 'DOCUMENT_SERVICE_UNAVAILABLE' });
 });
 
-test('document lists validate filters and map repository results', async (t) => {
+test('document lists validate filters and map repository results', async () => {
   const calls = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: createMemoryStorage(),
     documentRepository: {
       async listDocumentsForUser(userId, id, filters) {
@@ -97,9 +95,9 @@ test('document lists validate filters and map repository results', async (t) => 
   assert.equal(calls.length, 2);
 });
 
-test('upload contexts accept only the documented request shapes', async (t) => {
+test('upload contexts accept only the documented request shapes', async () => {
   const calls = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: createMemoryStorage(),
     documentRepository: {
       async createUploadContext(userId, id, request) {
@@ -136,10 +134,10 @@ test('upload contexts accept only the documented request shapes', async (t) => {
   ]);
 });
 
-test('uploads store ciphertext before publishing and discard it when publishing fails', async (t) => {
+test('uploads store ciphertext before publishing and discard it when publishing fails', async () => {
   const storage = createMemoryStorage();
   const inputs = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     documentRepository: {
       async publishUpload(input) {
@@ -181,10 +179,10 @@ test('uploads store ciphertext before publishing and discard it when publishing 
   assert.deepEqual([...storage.objects.keys()], [first.objectKey]);
 });
 
-test('uploads reject malformed, mismatched or oversized ciphertext without storing it', async (t) => {
+test('uploads reject malformed, mismatched or oversized ciphertext without storing it', async () => {
   const storage = createMemoryStorage();
   let published = 0;
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     maxUploadBytes: 64,
     documentRepository: { async publishUpload() { published += 1; return { code: 'FORBIDDEN' }; } },
@@ -220,11 +218,11 @@ test('uploads reject malformed, mismatched or oversized ciphertext without stori
   assert.equal(published, 0);
 });
 
-test('downloads return the caller manifest and the active ciphertext revision', async (t) => {
+test('downloads return the caller manifest and the active ciphertext revision', async () => {
   const storage = createMemoryStorage();
   storage.objects.set('k1', Buffer.from([1, 2, 3]));
   const oldRevision = randomUUID();
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     documentRepository: {
       async getVersionManifestForUser(userId, id) {
@@ -253,12 +251,12 @@ test('downloads return the caller manifest and the active ciphertext revision', 
   assert.equal((await call('/versions/bad/manifest')).status, 400);
 });
 
-test('document details, metadata updates and deletion follow repository results', async (t) => {
+test('document details, metadata updates and deletion follow repository results', async () => {
   const storage = createMemoryStorage();
   storage.objects.set('a/1', Buffer.from('x'));
   storage.objects.set('b/2', Buffer.from('y'));
   const updates = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     documentRepository: {
       async findDocumentForUser(userId) { return userId === '7' ? { documentId, role: 'EDITOR' } : null; },
@@ -294,7 +292,7 @@ test('document details, metadata updates and deletion follow repository results'
   assert.equal(storage.objects.size, 0);
 });
 
-test('document deletion returns 202 CLEANUP_PENDING and preserves failed keys in outbox when storage delete fails', async (t) => {
+test('document deletion returns 202 CLEANUP_PENDING and preserves failed keys in outbox when storage delete fails', async () => {
   const storage = createMemoryStorage();
   storage.objects.set('a/1', Buffer.from('x'));
   storage.objects.set('b/2', Buffer.from('y'));
@@ -305,7 +303,7 @@ test('document deletion returns 202 CLEANUP_PENDING and preserves failed keys in
   };
   const acknowledged = [];
   const auditEvents = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     auditService: {
       async record(entry) { auditEvents.push(entry); return entry; },
@@ -333,13 +331,13 @@ test('document deletion returns 202 CLEANUP_PENDING and preserves failed keys in
   assert.equal(auditEvents[0].result, 'FAILURE');
 });
 
-test('failed publish returns 503 OBJECT_CLEANUP_FAILED and audits failure when both storage delete and outbox enqueue fail', async (t) => {
+test('failed publish returns 503 OBJECT_CLEANUP_FAILED and audits failure when both storage delete and outbox enqueue fail', async () => {
   const storage = createMemoryStorage();
   storage.delete = async () => {
     throw Object.assign(new Error('storage offline'), { code: 'EIO' });
   };
   const auditEvents = [];
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     auditService: {
       async record(entry) { auditEvents.push(entry); return entry; },
@@ -363,11 +361,11 @@ test('failed publish returns 503 OBJECT_CLEANUP_FAILED and audits failure when b
   assert.equal(auditEvents[0].result, 'FAILURE');
 });
 
-test('lost COMMIT ack preserves ciphertext object when referenced or uncertain, and discards only when confirmed absent', async (t) => {
+test('lost COMMIT ack preserves ciphertext object when referenced or uncertain, and discards only when confirmed absent', async () => {
   const storage = createMemoryStorage();
   let probeMode = 'REFERENCED';
   let lastKey = null;
-  const call = await startApp(t, {
+  const call = startApp({
     objectStorage: storage,
     documentRepository: {
       async publishUpload(input) {

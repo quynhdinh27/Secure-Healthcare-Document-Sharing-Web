@@ -2,6 +2,7 @@
 // three demo treatment folders. Private keys are written to data/dev-keys/<userId>.json
 // (gitignored) so the smoke test and frontend developers can act as these users.
 const path = require('node:path');
+const { devAdmin, devStaff } = require('./lib/demo-accounts.cjs');
 const { backendDir, loadConfig, loadDotEnv } = require('../src/config');
 const { createPool } = require('../src/main');
 const {
@@ -22,12 +23,11 @@ async function main() {
       throw new Error('Seed data already exists. Reset with: docker compose down -v && docker compose up -d --wait && npm run migrate && npm run seed');
     }
     const admin = await createDevUser(pool, {
-      email: 'admin@medshare.test', fullName: 'Quản trị viên bệnh viện', accountType: 'ADMIN', withKeys: false,
+      ...devAdmin, accountType: 'ADMIN', withKeys: false,
     });
     const staff = [];
-    for (let index = 1; index <= 15; index += 1) {
-      const number = String(index).padStart(2, '0');
-      const user = await createDevUser(pool, { email: `staff${number}@medshare.test`, fullName: `Nhân viên ${number}` });
+    for (const account of devStaff) {
+      const user = await createDevUser(pool, account);
       await writeDevKeyFile(DEV_KEYS_DIR, user);
       staff.push(user);
     }

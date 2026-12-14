@@ -1,25 +1,30 @@
 const { randomUUID } = require('node:crypto');
-const { hasFolderPermission } = require('../kmdm/policy/folder-permissions');
-const { storeEnvelopes } = require('../kmdm/distribution/envelope-repository');
-const { resolveUploadRecipients } = require('../kmdm/distribution/recipient-resolver');
-const { isFolderReady, readFolderState } = require('../kmdm/policy/folder-crypto-state');
-const { verifyDocumentUpload } = require('../kmdm/verification/document-manifest');
+const { hasFolderPermission, roleListSql } = require('../kmdm/access-policy');
+const { readFolderState, isFolderReady } = require('../kmdm/session-coordinator');
+const { latestRotationIdSql } = require('../kmdm/rotations/rotation-progress');
+const { verifyDocumentUpload } = require('../kmdm/manifest');
+const { resolveRecipients, recipientSnapshot, matchesRecipientSnapshot } = require('../kmdm/recipients');
+const {
+  callerEnvelopeJoins, storeVerifiedEnvelopes, deleteDocumentEnvelopes, readRevisionEvidence,
+} = require('../kmdm/distribution');
 
 const PAGE_SIZE = 50;
 
 const documentColumns = `
   d.document_id AS documentId, d.folder_id AS folderId, d.document_name AS documentName,
-  d.category, CAST(d.original_uploader_id AS CHAR) AS originalUploaderId,
+  d.category, CAST(d.original_uploader_id AS CHAR) AS originalUploaderId, uploader.full_name AS uploadedByName,
   d.current_version_id AS currentVersionId, v.version_number AS currentVersionNumber,
   r.ciphertext_size AS ciphertextSize, d.created_at AS createdAt, d.updated_at AS updatedAt
 `;
 const currentRevisionJoins = `
+  LEFT JOIN \`User\` AS uploader ON uploader.user_id = d.original_uploader_id
   LEFT JOIN Document_Version AS v ON v.version_id = d.current_version_id
   LEFT JOIN Crypto_Revision AS r ON r.version_id = v.version_id AND r.status = 'ACTIVE'
 `;
 const callerMembershipJoin = `
   INNER JOIN Folder_Membership AS m
     ON m.folder_id = d.folder_id AND m.user_id = ? AND m.status = 'ACTIVE'
+    AND m.role IN (${roleListSql('read')})
 `;
 // Parameters: [userId, documentId].
 const findDocumentQuery = `
@@ -73,9 +78,13 @@ const contextColumns = `
   consumed_at AS consumedAt, expires_at <= UTC_TIMESTAMP(3) AS expired
 `;
 
+function uploadAction(purpose) {
+  return purpose === 'NEW_VERSION' ? 'uploadVersion' : 'upload';
+}
+
 async function issueUploadContext(connection, { userId, folderId, request, keyDirectory, ttlSeconds }) {
   const membership = await lockMembership(connection, folderId, userId);
-  if (!hasFolderPermission(membership, 'upload')) return { code: 'FORBIDDEN' };
+  if (!hasFolderPermission(membership, uploadAction(request.purpose))) return { code: 'FORBIDDEN' };
   const state = await readFolderState(connection, folderId);
   if (!state.ready) return { code: 'FOLDER_NOT_READY' };
   const signer = await keyDirectory.getActiveSigningKey(connection, userId);
@@ -99,7 +108,7 @@ async function issueUploadContext(connection, { userId, folderId, request, keyDi
     versionNumber = Number(latest.versionNumber) + 1;
     baseVersionId = request.baseVersionId;
   }
-  const { recipients, missing } = await resolveUploadRecipients(connection, folderId, keyDirectory);
+  const { recipients, missing } = await resolveRecipients(connection, folderId, keyDirectory);
   if (missing.length) return { code: 'RECIPIENT_KEY_MISSING', userIds: missing };
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
   const context = {
@@ -107,7 +116,6 @@ async function issueUploadContext(connection, { userId, folderId, request, keyDi
     versionId: randomUUID(), revisionId: randomUUID(), versionNumber, baseVersionId,
     policyVersion: state.policyVersion, signerKeyId: signer.keyId, expiresAt: expiresAt.toISOString(),
   };
-  const storedRecipients = recipients.map(({ publicKeyJwk, ...recipient }) => recipient);
   await connection.execute(`
     INSERT INTO Upload_Context (context_id, folder_id, user_id, purpose, document_id, version_id,
       revision_id, base_version_id, version_number, policy_version, signer_key_id, recipients, expires_at)
@@ -115,7 +123,7 @@ async function issueUploadContext(connection, { userId, folderId, request, keyDi
   `, [
     context.contextId, folderId, userId, context.purpose, documentId, context.versionId,
     context.revisionId, baseVersionId, versionNumber, context.policyVersion, signer.keyId,
-    JSON.stringify(storedRecipients), toMysqlDateTime(expiresAt),
+    JSON.stringify(recipientSnapshot(recipients)), toMysqlDateTime(expiresAt),
   ]);
   return { ...context, recipients };
 }
@@ -127,7 +135,7 @@ async function publishVersion(connection, input, keyDirectory, resolvedFolderId)
   if (!folderId) return hidden;
   const membership = await lockMembership(connection, folderId, userId);
   if (!membership) return hidden;
-  if (!hasFolderPermission(membership, 'upload')) return { code: 'FORBIDDEN' };
+  if (!hasFolderPermission(membership, uploadAction(purpose))) return { code: 'FORBIDDEN' };
   const [[stored]] = await connection.execute(`
     SELECT ${contextColumns} FROM Upload_Context
     WHERE context_id = ? AND folder_id = ? AND user_id = ? FOR UPDATE
@@ -144,10 +152,8 @@ async function publishVersion(connection, input, keyDirectory, resolvedFolderId)
   if (state.policyVersion !== Number(context.policyVersion)) return { code: 'CONTEXT_STALE' };
   const signer = await keyDirectory.getActiveSigningKey(connection, userId);
   if (!signer || signer.keyId !== context.signerKeyId) return { code: 'SIGNING_KEY_MISSING' };
-  for (const recipient of context.recipients) {
-    const key = await keyDirectory.getActiveEncryptionKey(connection, recipient.userId);
-    if (key?.keyId !== recipient.keyId) return { code: 'CONTEXT_STALE' };
-  }
+  const { recipients, missing } = await resolveRecipients(connection, folderId, keyDirectory);
+  if (missing.length || !matchesRecipientSnapshot(recipients, context.recipients)) return { code: 'CONTEXT_STALE' };
   const verified = verifyDocumentUpload({
     context,
     manifest: input.manifest,
@@ -188,7 +194,7 @@ async function publishVersion(connection, input, keyDirectory, resolvedFolderId)
     verified.nonce, Number(context.policyVersion), JSON.stringify({ manifest: input.manifest, signature: input.signature }),
     signer.keyId, userId,
   ]);
-  await storeEnvelopes(connection, context.revisionId, verified.envelopes);
+  await storeVerifiedEnvelopes(connection, context.revisionId, verified);
   await connection.execute(
     'UPDATE Document SET current_version_id = ?, updated_at = UTC_TIMESTAMP(3) WHERE document_id = ?',
     [context.versionId, context.documentId],
@@ -270,12 +276,7 @@ async function removeDocument(connection, userId, folderId, documentId) {
       `, [objectKey, locked.folderId, documentId]);
     }
   }
-  await connection.execute(`
-    DELETE e FROM DEK_Envelope AS e
-    INNER JOIN Crypto_Revision AS r ON r.revision_id = e.revision_id
-    INNER JOIN Document_Version AS v ON v.version_id = r.version_id
-    WHERE v.document_id = ?
-  `, [documentId]);
+  await deleteDocumentEnvelopes(connection, documentId);
   await connection.execute(`
     DELETE r FROM Crypto_Revision AS r
     INNER JOIN Document_Version AS v ON v.version_id = r.version_id
@@ -327,20 +328,19 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
              o.folder_id IS NOT NULL AS deleting, r.revision_id AS revisionId,
              r.storage_object_key AS objectKey, r.ciphertext_size AS ciphertextSize,
              r.signer_key_id AS signerKeyId, r.signed_manifest AS signedManifest,
-             e.recipient_key_id AS recipientKeyId, e.wrapped_dek AS wrappedDek
+             k.key_id AS recipientKeyId, e.wrapped_dek AS wrappedDek
       FROM Document_Version AS v INNER JOIN Document AS d ON d.document_id = v.document_id
       ${callerMembershipJoin}
       LEFT JOIN Folder_Policy AS p ON p.folder_id = d.folder_id AND p.policy_version = (
         SELECT MAX(p2.policy_version) FROM Folder_Policy AS p2 WHERE p2.folder_id = d.folder_id
       )
-      LEFT JOIN Folder_Rotation_Job AS j ON j.folder_id = p.folder_id AND j.policy_version = p.policy_version
+      LEFT JOIN Folder_Rotation_Job AS j ON j.rotation_id = ${latestRotationIdSql('p.folder_id', 'p.policy_version')}
       LEFT JOIN Folder_Deletion_Operation AS o ON o.folder_id = d.folder_id
       LEFT JOIN Crypto_Revision AS r ON r.version_id = v.version_id AND r.status = 'ACTIVE'
-      LEFT JOIN DEK_Envelope AS e ON e.revision_id = r.revision_id
-        AND e.recipient_user_id = m.user_id AND e.recipient_membership_id = m.membership_id
+      ${callerEnvelopeJoins.document}
       WHERE v.version_id = ?
     `, [userId, versionId]);
-    if (!hasFolderPermission(row, 'read')) return { code: 'VERSION_NOT_FOUND' };
+    if (!hasFolderPermission(row, 'openDocument')) return { code: 'VERSION_NOT_FOUND' };
     if (!isFolderReady(row)) return { code: 'FOLDER_NOT_READY' };
     if (!row.revisionId) return { code: 'VERSION_NOT_FOUND' };
     if (!row.recipientKeyId) return { code: 'ENVELOPE_NOT_AVAILABLE' };
@@ -390,9 +390,10 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
       if (!document) return null;
       const [rows] = await pool.execute(`
         SELECT v.version_id AS versionId, v.version_number AS versionNumber,
-               v.base_version_id AS baseVersionId, CAST(v.created_by AS CHAR) AS createdBy,
+               v.base_version_id AS baseVersionId, CAST(v.created_by AS CHAR) AS createdBy, author.full_name AS createdByName,
                v.mime_type AS mimeType, r.ciphertext_size AS ciphertextSize, v.created_at AS createdAt
         FROM Document_Version AS v
+        LEFT JOIN \`User\` AS author ON author.user_id = v.created_by
         LEFT JOIN Crypto_Revision AS r ON r.version_id = v.version_id AND r.status = 'ACTIVE'
         WHERE v.document_id = ?
         ORDER BY v.version_number DESC
@@ -409,27 +410,7 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
     async getVersionManifestForUser(userId, versionId) {
       const access = await findReadableRevision(userId, versionId);
       if (access.code) return access;
-      const signer = await keyDirectory.getSigningKeyById(pool, access.signerKeyId);
-      const { manifest, signature } = parseJson(access.signedManifest);
-      const result = {
-        versionId: access.versionId,
-        documentId: access.documentId,
-        folderId: access.folderId,
-        revisionId: access.revisionId,
-        manifest,
-        signature,
-        signer: { userId: signer.userId, keyId: signer.keyId, publicKeyJwk: signer.publicKeyJwk },
-        envelope: { keyId: access.recipientKeyId, wrappedDek: Buffer.from(access.wrappedDek).toString('base64url') },
-      };
-      if (access.authorKeyId) {
-        const authorKey = access.authorKeyId === access.signerKeyId
-          ? signer
-          : await keyDirectory.getSigningKeyById(pool, access.authorKeyId);
-        if (authorKey) {
-          result.author = { userId: authorKey.userId, keyId: authorKey.keyId, publicKeyJwk: authorKey.publicKeyJwk };
-        }
-      }
-      return result;
+      return readRevisionEvidence(pool, keyDirectory, access);
     },
 
     async canUploadToFolder(userId, folderId) {
@@ -451,7 +432,7 @@ function createMysqlDocumentRepository(pool, { keyDirectory, uploadContextTtlSec
         WHERE d.document_id = ?
       `, [userId, documentId]);
       if (!row) return { code: 'DOCUMENT_NOT_FOUND' };
-      return hasFolderPermission(row, 'upload') ? { ok: true } : { code: 'FORBIDDEN' };
+      return hasFolderPermission(row, 'uploadVersion') ? { ok: true } : { code: 'FORBIDDEN' };
     },
 
     async getVersionContentForUser(userId, versionId, revisionId) {
