@@ -22,3 +22,25 @@ export async function verifyRecord(signed, key) {
     throw new Error('Invalid signature')
   }
 }
+
+export async function signCanonicalPayload(payload, privateKey) {
+  const { signature } = await signRecord(payload, privateKey)
+  return signature
+}
+
+export async function verifyCanonicalSignature(publicJwk, payload, signature) {
+  if (publicJwk?.kty !== 'EC' || publicJwk.crv !== 'P-256' || publicJwk.d !== undefined || typeof signature !== 'string') {
+    return false
+  }
+  try {
+    const key = await crypto.subtle.importKey('jwk', publicJwk, curve, false, ['verify'])
+    return await crypto.subtle.verify(
+      signatureAlgorithm,
+      key,
+      fromBase64url(signature),
+      canonicalBytes(payload),
+    )
+  } catch {
+    return false
+  }
+}

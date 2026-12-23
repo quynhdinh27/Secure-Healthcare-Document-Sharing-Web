@@ -2,14 +2,12 @@
 import { api } from '../api/endpoints';
 import { getAuthEpoch, USE_MOCK } from '../api/client';
 import { prepareRotationCommit, prepareRotationItem } from '../crypto';
-import { StagedVerificationError } from '../crypto/rotation/commit';
+import { StagedVerificationError } from '../crypto/rotation/staged-verification-error';
 import { canonicalBytes } from '../crypto/encoding';
-import {
-  openBackendDocument,
-  prepareBackendUpload,
-  sha256Hex,
-  signBackendRotationCommit,
-} from './backend-crypto';
+import { encryptFileForUpload } from '../crypto/documents/encrypt-file-for-upload.js';
+import { decryptAndVerifyFile } from '../crypto/documents/decrypt-and-verify-file.js';
+import { signRotationCommit } from '../crypto/rotation/sign-rotation-commit.js';
+import { sha256Hex } from '../crypto/primitives/sha256.js';
 import { loadKeys, loadSigner, purgeRetiredKeys, recipientFor } from './vault';
 import { createTrust } from './trust';
 
@@ -153,7 +151,7 @@ async function openLiveRotationEvidence({
   assertActive(reqOpts.signal, reqOpts.authEpoch);
   let opened;
   try {
-    opened = await openBackendDocument({ evidence, ciphertext, userId, expected, rotationSource: !staged });
+    opened = await decryptAndVerifyFile({ evidence, ciphertext, userId, expected, rotationSource: !staged });
   } catch (error) {
     // Interruptions, missing local keys and unavailable storage do not condemn the prepared copy.
     assertActive(reqOpts.signal, reqOpts.authEpoch);
@@ -350,7 +348,7 @@ export async function runRotation({
         batchMeta?.maxCiphertextBytes ?? 25 * 1024 * 1024,
         opened.rawPayload.byteLength + 64,
       );
-      const { form } = await prepareBackendUpload({
+      const { form } = await encryptFileForUpload({
         plaintextBytes: opened.rawPayload,
         context,
         signer,
@@ -567,7 +565,7 @@ export async function commitRotationAsOwner({
 
     assertActive(signal, sessionEpoch);
     await ensureReviewLeaseFresh();
-    const signature = await signBackendRotationCommit({
+    const signature = await signRotationCommit({
       rotationId,
       generation,
       folderId: batchMeta.folderId,

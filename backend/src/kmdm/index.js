@@ -1,13 +1,13 @@
 const { createSigningCertificateAuthority } = require('./certificates/signing-certificates');
 const { createMysqlSigningCertificates } = require('./certificates/mysql-signing-certificates');
 const { createMysqlRotationRepository } = require('./rotations/mysql-rotation-repository');
-const { createActiveStaffGuard } = require('./access-policy');
-const { createFolderPolicyVerifiers } = require('./policy-signatures');
+const { createActiveStaffGuard } = require('./folder-access');
+const { createFolderPolicyVerifiers } = require('./verify-folder-policy');
 const { createKeysRouter } = require('./registry/keys-router');
 const { createMysqlKeyDirectory } = require('./registry/mysql-key-directory');
 const { createMysqlKeyEnrollmentRepository } = require('./registry/mysql-key-enrollment-repository');
 const { queueMysqlFolderRotation } = require('./rotations/mysql-folder-rotation-queue');
-const { mountRotationRoutes } = require('./rotations/routes');
+const { mountRotationRoutes } = require('./rotations/mount-rotation-routes');
 
 // Compose the server-side Key Management & Distribution Module once per app.
 // Folder/document writes call KMDM on their own transaction connection.

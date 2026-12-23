@@ -5,15 +5,11 @@ import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { createHash, createPublicKey, randomUUID } from 'node:crypto';
 import { asList, nDoc, nEvent, nFolder, nUser } from '../src/api/normalize.js';
-import {
-  canonicalRsaJwkFingerprint,
-  openBackendDocument,
-  prepareBackendUpload,
-  verifyRecipientSetAgainstSignedPolicy,
-  signBackendInitialFolderPolicy,
-  signBackendPolicyContext,
-  signBackendRotationCommit,
-} from '../src/services/backend-crypto.js';
+import { encryptFileForUpload } from '../src/crypto/documents/encrypt-file-for-upload.js';
+import { decryptAndVerifyFile } from '../src/crypto/documents/decrypt-and-verify-file.js';
+import { canonicalRsaJwkFingerprint, verifyRecipientSetAgainstSignedPolicy } from '../src/crypto/documents/verify-upload-recipients.js';
+import { signFolderCreation, signMembershipChange } from '../src/crypto/keys/sign-folder-policy.js';
+import { signRotationCommit } from '../src/crypto/rotation/sign-rotation-commit.js';
 import { saveLocalKey } from '../src/crypto/keys/storage.js';
 import {
   clearClientAuthState,
@@ -24,8 +20,9 @@ import {
 
 const require = createRequire(import.meta.url);
 const { createApp } = require('../backend/src/server.js');
-const { createFolderPolicyVerifiers } = require('../backend/src/kmdm/policy-signatures.js');
-const { verifyDocumentUpload, verifyManifestSignature } = require('../backend/src/kmdm/manifest.js');
+const { createFolderPolicyVerifiers } = require('../backend/src/kmdm/verify-folder-policy.js');
+const { createSessionCoordinator } = require('../backend/src/kmdm/session-coordinator.js');
+const { verifyDocumentUpload, verifyManifestSignature } = require('../backend/src/kmdm/verify-document-manifest.js');
 
 async function startServer(app, t) {
   const server = app.listen(0, '127.0.0.1');
@@ -154,7 +151,7 @@ test('FE normalizers, Auth/Admin/Departments/Audit flows, and reauthenticate 401
   assert.ok(events.some((e) => e.type === 'ADMIN_USER_STATUS_CHANGE'));
 });
 
-test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rotation commits verify byte-for-byte with backend verifiers', async () => {
+test('FE signatures, E2EE document uploads/downloads, and rotation commits verify byte-for-byte with backend verifiers', async () => {
   const signPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const encPair = await crypto.subtle.generateKey(
     { name: 'RSA-OAEP', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
@@ -170,14 +167,14 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   await saveLocalKey(ownerId, encKeyId, encPair.privateKey);
   const signer = { userId: ownerId, keyId: signKeyId, privateKey: signPair.privateKey };
 
-  // 1. Folder initial policy & membership policy signatures verified by backend/src/kmdm/policy-signatures.js
+  // 1. Folder initial policy & membership policy signatures verified by backend/src/kmdm/verify-folder-policy.js
   const verifiers = createFolderPolicyVerifiers({
     async lookupActiveSigningKey() { return signPubJwk; },
     async canReceiveFolderKeys() { return true; },
   });
   const folderId = randomUUID();
   const folder = { folderId, name: 'Cardiology Follow-up', patientRef: 'PAT-001', treatmentReference: 'EP-100' };
-  const signedPolicy = await signBackendInitialFolderPolicy({ folder, ownerId, signer });
+  const signedPolicy = await signFolderCreation({ folder, ownerId, signer });
   assert.equal(await verifiers.verifyInitialFolderPolicy({ connection: null, folder, ownerId, signedPolicy, policyVersion: 1 }), true);
 
   const policyContext = {
@@ -191,10 +188,10 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     proposedPolicy: { policyVersion: 2, members: [{ userId: ownerId, role: 'OWNER' }, { userId: '3', role: 'EDITOR' }] },
   };
-  const ownerSignature = await signBackendPolicyContext({ context: policyContext, signer, signingKeyId: signKeyId });
+  const ownerSignature = await signMembershipChange({ context: policyContext, signer, signingKeyId: signKeyId });
   assert.equal(await verifiers.verifyFolderPolicy({ connection: null, ownerId, context: policyContext, ownerSignature, signingKeyId: signKeyId }), true);
 
-  // 2. Document upload prepared by FE verified by backend/src/kmdm/manifest.js
+  // 2. Document upload prepared by FE verified by backend/src/kmdm/verify-document-manifest.js
   //    Also proves client verifies ECDSA signature on signed folder policy, exact RSA-3072 profile,
   //    recipient fingerprints, and refuses rogue recipient injection!
   const docId = randomUUID();
@@ -217,20 +214,29 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     signerKeyId: signKeyId,
     recipients: [{ userId: ownerId, membershipId: '10', keyId: encKeyId, fingerprint: encFingerprint, publicKeyJwk: encPubJwk }],
   };
+  // Read through the same projection used by GET /folders/:id/policies/:version.
+  // A hand-built response would hide missing signed fields in the repository.
+  async function readMembershipPolicy(stored) {
+    const sessions = createSessionCoordinator({
+      async execute() {
+        return [[{ policyVersion: 2, signedPolicy: JSON.stringify(stored), disabledRecipientUserIds: ['3'] }]];
+      },
+    });
+    const response = await sessions.findPolicyForUser(ownerId, folderId, 2);
+    assert.deepEqual(response.signedPolicy, stored);
+    return { ...response, ownerSigningKeys };
+  }
   const eligible = {
     folderId, policyVersion: 2, recipients: context.recipients,
-    policyResponse: {
-      folderId, policyVersion: 2, signedPolicy: { context: policyContext, ownerSignature, signingKeyId: signKeyId },
-      ownerSigningKeys, disabledRecipientUserIds: ['3'],
-    },
+    policyResponse: await readMembershipPolicy({ context: policyContext, ownerSignature, signingKeyId: signKeyId }),
   };
   await verifyRecipientSetAgainstSignedPolicy(eligible);
   await assert.rejects(verifyRecipientSetAgainstSignedPolicy({
     ...eligible, policyResponse: { ...eligible.policyResponse, ownerSigningKeys: [{ ...ownerSigningKeys[0], keyId: randomUUID() }] },
   }), /owner signing public key/);
-  const legacySignature = await signBackendPolicyContext({ context: policyContext, signer });
+  const legacySignature = await signMembershipChange({ context: policyContext, signer });
   await verifyRecipientSetAgainstSignedPolicy({
-    ...eligible, policyResponse: { ...eligible.policyResponse, signedPolicy: { context: policyContext, ownerSignature: legacySignature } },
+    ...eligible, policyResponse: await readMembershipPolicy({ context: policyContext, ownerSignature: legacySignature }),
   });
   await assert.rejects(
     verifyRecipientSetAgainstSignedPolicy({ ...eligible, policyResponse: { ...eligible.policyResponse, disabledRecipientUserIds: [] } }),
@@ -246,7 +252,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
 
   // Rejects tampered/forged ECDSA signature on folder policy (Codex Round 2 HIGH #1)
   await assert.rejects(
-    prepareBackendUpload({
+    encryptFileForUpload({
       file: new Blob([plain], { type: 'application/pdf' }),
       metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
       documentName: 'Lab Report',
@@ -261,7 +267,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
 
   // Rejects rogue recipient injected outside the Owner-signed folder policy
   await assert.rejects(
-    prepareBackendUpload({
+    encryptFileForUpload({
       file: new Blob([plain], { type: 'application/pdf' }),
       metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
       documentName: 'Lab Report',
@@ -282,7 +288,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
 
   // Rejects non-3072-bit RSA key & mismatched fingerprint
   await assert.rejects(
-    prepareBackendUpload({
+    encryptFileForUpload({
       file: new Blob([plain], { type: 'application/pdf' }),
       metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
       documentName: 'Lab Report',
@@ -298,7 +304,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     /required 3072-bit profile/,
   );
   await assert.rejects(
-    prepareBackendUpload({
+    encryptFileForUpload({
       file: new Blob([plain], { type: 'application/pdf' }),
       metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
       documentName: 'Lab Report',
@@ -324,7 +330,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   };
   assert.equal(selfEncFromKeysApi.fingerprint.length, 43);
   await assert.rejects(
-    prepareBackendUpload({
+    encryptFileForUpload({
       file: new Blob([plain], { type: 'application/pdf' }),
       metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
       documentName: 'Lab Report',
@@ -338,7 +344,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     /does not match your active encryption key/,
   );
 
-  const upload = await prepareBackendUpload({
+  const upload = await encryptFileForUpload({
     file: new Blob([plain], { type: 'application/pdf' }),
     metadata: { fileName: 'lab.pdf', mimeType: 'application/pdf', size: plain.byteLength },
     documentName: 'Lab Report',
@@ -363,7 +369,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   assert.equal(verified.code, undefined);
   assert.equal(verified.envelopes.length, 1);
 
-  // 3. FE openBackendDocument verifies & decrypts container cleanly (and verifies AuthorRecord signature on rotation too!)
+  // 3. FE decryptAndVerifyFile verifies & decrypts container cleanly (and verifies AuthorRecord signature on rotation too!)
   const validEvidence = {
     folderId,
     documentId: docId,
@@ -375,7 +381,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     author: { userId: ownerId, keyId: signKeyId, publicKeyJwk: signPubJwk },
     envelope: { keyId: encKeyId, wrappedDek: parsedMeta.envelopes[0].wrappedDek },
   };
-  const opened = await openBackendDocument({
+  const opened = await decryptAndVerifyFile({
     evidence: validEvidence,
     ciphertext: upload.ciphertext,
     userId: ownerId,
@@ -400,7 +406,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     signedPolicy: { context: policyContext, ownerSignature, signingKeyId: signKeyId },
     ownerSigningKeys,
   };
-  const rotatedUpload = await prepareBackendUpload({
+  const rotatedUpload = await encryptFileForUpload({
     plaintextBytes: opened.rawPayload,
     context: {
       contextId: randomUUID(),
@@ -433,7 +439,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     signer: { userId: '3', keyId: editorSignKeyId, publicKeyJwk: editorSignPubJwk },
     envelope: { keyId: encKeyId, wrappedDek: rotMeta.envelopes[0].wrappedDek },
   };
-  const openedRotatedFull = await openBackendDocument({
+  const openedRotatedFull = await decryptAndVerifyFile({
     evidence: { ...rotatedEvidenceBase, author: { userId: ownerId, keyId: signKeyId, publicKeyJwk: signPubJwk } },
     ciphertext: rotatedUpload.ciphertext,
     userId: ownerId,
@@ -442,7 +448,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
   assert.equal(openedRotatedFull.integrity.ok, true);
   assert.equal(openedRotatedFull.integrity.partial, false);
 
-  const openedRotatedPartial = await openBackendDocument({
+  const openedRotatedPartial = await decryptAndVerifyFile({
     evidence: rotatedEvidenceBase,
     ciphertext: rotatedUpload.ciphertext,
     userId: ownerId,
@@ -453,7 +459,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
 
   // Rejects mismatched caller-expected folderId (Codex #2/#4)
   await assert.rejects(
-    openBackendDocument({
+    decryptAndVerifyFile({
       evidence: validEvidence,
       ciphertext: upload.ciphertext,
       userId: ownerId,
@@ -464,7 +470,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
 
   // Rejects envelope digest mismatch against manifest.recipients[].wrappedDekSha256 (Codex #2)
   await assert.rejects(
-    openBackendDocument({
+    decryptAndVerifyFile({
       evidence: { ...validEvidence, envelope: { keyId: encKeyId, wrappedDek: 'AAAA' } },
       ciphertext: upload.ciphertext,
       userId: ownerId,
@@ -485,7 +491,7 @@ test('FE backend-crypto.js signatures, E2EE document uploads/downloads, and rota
     signerKeyId: signKeyId,
     results: [{ itemId: verId, revisionId: randomUUID(), manifestSha256: 'a'.repeat(64) }],
   };
-  const commitSig = await signBackendRotationCommit({
+  const commitSig = await signRotationCommit({
     rotationId,
     generation: 1,
     folderId,

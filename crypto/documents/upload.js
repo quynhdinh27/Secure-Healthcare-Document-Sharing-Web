@@ -1,3 +1,4 @@
+// Compatibility format. For uploads to Express see src/crypto/documents/encrypt-file-for-upload.js.
 import { bytes, requiredStrings } from '../encoding.js'
 import { hashRecord } from '../primitives/sha256.js'
 import { createAuthorRecord, packContainer } from './author-record.js'

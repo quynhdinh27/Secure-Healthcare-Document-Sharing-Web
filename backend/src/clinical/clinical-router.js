@@ -1,4 +1,4 @@
-const { createActiveStaffGuard } = require('../kmdm/access-policy');
+const { createActiveStaffGuard } = require('../kmdm/folder-access');
 const express = require('express');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

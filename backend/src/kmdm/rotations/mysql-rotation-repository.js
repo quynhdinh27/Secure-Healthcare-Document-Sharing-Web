@@ -1,11 +1,11 @@
 const canonicalize = require('canonicalize');
 const { retireSupersededPayload } = require('./retire-revision');
-const { roleListSql, rolesForAction } = require('../access-policy');
-const { sha256Hex, verifyDocumentUpload, verifyManifestSignature } = require('../manifest');
+const { roleListSql, rolesForAction } = require('../folder-access');
+const { sha256Hex, verifyDocumentUpload, verifyManifestSignature } = require('../verify-document-manifest');
 const { lockRotationForUser } = require('./leases');
 const { isFullyStaged, readStagedCounts, stagedKeysAreCurrent } = require('./rotation-progress');
-const { resolveRecipients, matchesRecipientKeys, readActiveSigner } = require('../recipients');
-const { callerEnvelopeJoins, storeVerifiedEnvelopes, readRevisionEvidence } = require('../distribution');
+const { resolveRecipients, matchesRecipientKeys, readActiveSigner } = require('../folder-recipients');
+const { callerEnvelopeJoins, storeVerifiedEnvelopes, readRevisionEvidence } = require('../dek-envelopes');
 
 const PAGE_SIZE = 100;
 const parseJson = (value) => typeof value === 'string' ? JSON.parse(value) : value;

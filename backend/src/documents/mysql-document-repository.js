@@ -1,12 +1,12 @@
 const { randomUUID } = require('node:crypto');
-const { hasFolderPermission, roleListSql } = require('../kmdm/access-policy');
+const { hasFolderPermission, roleListSql } = require('../kmdm/folder-access');
 const { readFolderState, isFolderReady } = require('../kmdm/session-coordinator');
 const { latestRotationIdSql } = require('../kmdm/rotations/rotation-progress');
-const { verifyDocumentUpload } = require('../kmdm/manifest');
-const { resolveRecipients, recipientSnapshot, matchesRecipientSnapshot } = require('../kmdm/recipients');
+const { verifyDocumentUpload } = require('../kmdm/verify-document-manifest');
+const { resolveRecipients, recipientSnapshot, matchesRecipientSnapshot } = require('../kmdm/folder-recipients');
 const {
   callerEnvelopeJoins, storeVerifiedEnvelopes, deleteDocumentEnvelopes, readRevisionEvidence,
-} = require('../kmdm/distribution');
+} = require('../kmdm/dek-envelopes');
 
 const PAGE_SIZE = 50;
 

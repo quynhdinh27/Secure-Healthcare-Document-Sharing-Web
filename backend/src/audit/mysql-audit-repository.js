@@ -1,4 +1,4 @@
-const { rolePredicateSql } = require('../kmdm/access-policy');
+const { rolePredicateSql } = require('../kmdm/folder-access');
 function parseJson(value) {
   if (value == null) return null;
   if (typeof value !== 'string') return value;

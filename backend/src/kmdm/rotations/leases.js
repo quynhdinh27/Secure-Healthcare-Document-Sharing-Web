@@ -1,4 +1,4 @@
-const { roleListSql } = require('../access-policy');
+const { roleListSql } = require('../folder-access');
 const { missingEncryptionKeySql } = require('./mysql-folder-rotation-queue');
 const { isFullyStaged, readStagedCounts, stagedKeysAreCurrent } = require('./rotation-progress');
 

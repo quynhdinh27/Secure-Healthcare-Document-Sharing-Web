@@ -1,7 +1,7 @@
 const express = require('express');
 const { createAuthMiddleware } = require('../../auth/auth-middleware');
 const { canReadRotationSources: mysqlRotationSourceCheck, createMysqlRotationRepository } = require('./mysql-rotation-repository');
-const { createRotationRetryHandler, createRotationWorkRouter } = require('./rotation-router');
+const { createRotationRetryHandler, createRotationWorkRouter } = require('./rotation-work-router');
 
 function mountRotationRoutes(app, {
   mysqlPool, useMysqlFolders, keyDirectory, repository, canReadRotationSources,

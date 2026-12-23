@@ -1,4 +1,4 @@
-const { hasFolderPermission } = require('../kmdm/access-policy');
+const { hasFolderPermission } = require('../kmdm/folder-access');
 const express = require('express');
 const { forbidden, unauthenticated, validationError } = require('../auth/auth-errors');
 

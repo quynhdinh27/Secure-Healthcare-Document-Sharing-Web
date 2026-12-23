@@ -4,7 +4,8 @@ import { openDocument, prepareUpload } from '../crypto';
 import { normalizeCategoryValue } from '../utils/constants';
 import { loadKeys, loadSigner, recipientFor } from './vault';
 import { createTrust } from './trust';
-import { openBackendDocument, prepareBackendUpload } from './backend-crypto';
+import { encryptFileForUpload } from '../crypto/documents/encrypt-file-for-upload.js';
+import { decryptAndVerifyFile } from '../crypto/documents/decrypt-and-verify-file.js';
 import { saveBlob } from '../utils/format';
 
 function makeAbortError() {
@@ -35,55 +36,18 @@ const encryptedMetadata = (file) => ({
   size: file.size,
 });
 
-export async function uploadNewDocument({
-  folderId, title, category, file, userId, onStep = () => {}, signal, authEpoch,
-}) {
-  const sessionEpoch = authEpoch ?? getAuthEpoch();
-  const reqOpts = { signal, authEpoch: sessionEpoch };
-  assertActive(signal, sessionEpoch);
-  const keys = await loadKeys(reqOpts);
-  assertActive(signal, sessionEpoch);
-  const signer = await loadSigner(userId, keys, reqOpts);
-  assertActive(signal, sessionEpoch);
-  const selfEnc = keys.find((k) => k.purpose === 'ENC' && k.status === 'ACTIVE');
-  const selfEncryptionKey = selfEnc
-    ? { userId, keyId: selfEnc.id, fingerprint: selfEnc.fingerprint, publicKey: selfEnc.publicKey }
-    : null;
-  onStep('Requesting upload permission…');
-  const context = await api.createUploadContext(folderId, { purpose: 'NEW_DOCUMENT' }, reqOpts);
-  assertActive(signal, sessionEpoch);
-  onStep('Encrypting on this device…');
-
-  if (USE_MOCK) {
-    const enc = await prepareUpload({ file, metadata: encryptedMetadata(file), context, signer });
-    assertActive(signal, sessionEpoch);
-    onStep('Uploading encrypted file…');
-    return api.uploadDocument(folderId, buildMockForm({ title, category }, enc), reqOpts);
-  }
-
-  onStep('Verifying signed folder policy…');
-  const policyResponse = await api.getFolderPolicy(folderId, context.policyVersion, reqOpts);
-  assertActive(signal, sessionEpoch);
-  onStep('Encrypting on this device…');
-  const { form } = await prepareBackendUpload({
-    file,
-    metadata: encryptedMetadata(file),
-    documentName: title,
-    category: normalizeCategoryValue(category),
-    mimeType: file.type || 'application/octet-stream',
-    context,
-    signer,
-    policyResponse,
-    selfEncryptionKey,
-    ...(context.maxCiphertextBytes ? { maxCiphertextBytes: context.maxCiphertextBytes } : {}),
-  });
-  assertActive(signal, sessionEpoch);
-  onStep('Uploading encrypted file…');
-  return api.uploadDocument(folderId, form, reqOpts);
+export function uploadNewDocument(input) {
+  return uploadEncryptedFile('NEW_DOCUMENT', input);
 }
 
-export async function uploadNewVersion({
-  folderId, documentId, baseVersionId, file, userId, onStep = () => {}, signal, authEpoch,
+export function uploadNewVersion(input) {
+  return uploadEncryptedFile('NEW_VERSION', input);
+}
+
+// The purpose determines the context and publish endpoint. Both paths use
+// the same session, recipient checks and file encryption.
+async function uploadEncryptedFile(purpose, {
+  folderId, documentId, baseVersionId, title, category, file, userId, onStep = () => {}, signal, authEpoch,
 }) {
   const sessionEpoch = authEpoch ?? getAuthEpoch();
   const reqOpts = { signal, authEpoch: sessionEpoch };
@@ -92,43 +56,45 @@ export async function uploadNewVersion({
   assertActive(signal, sessionEpoch);
   const signer = await loadSigner(userId, keys, reqOpts);
   assertActive(signal, sessionEpoch);
-  const selfEnc = keys.find((k) => k.purpose === 'ENC' && k.status === 'ACTIVE');
-  const selfEncryptionKey = selfEnc
-    ? { userId, keyId: selfEnc.id, fingerprint: selfEnc.fingerprint, publicKey: selfEnc.publicKey }
-    : null;
+  const isVersion = purpose === 'NEW_VERSION';
+  const request = isVersion ? { purpose, documentId, baseVersionId } : { purpose };
   onStep('Requesting upload permission…');
-  const context = await api.createUploadContext(
-    folderId,
-    { purpose: 'NEW_VERSION', documentId, baseVersionId },
-    reqOpts,
-  );
+  const context = await api.createUploadContext(folderId, request, reqOpts);
   assertActive(signal, sessionEpoch);
 
+  let form;
   if (USE_MOCK) {
     onStep('Encrypting on this device…');
     const enc = await prepareUpload({ file, metadata: encryptedMetadata(file), context, signer });
     assertActive(signal, sessionEpoch);
-    onStep('Uploading encrypted version…');
-    return api.createDocumentVersion(documentId, buildMockForm({ baseVersionId }, enc), reqOpts);
+    form = buildMockForm(isVersion ? { baseVersionId } : { title, category }, enc);
+  } else {
+    const selfEnc = keys.find((k) => k.purpose === 'ENC' && k.status === 'ACTIVE');
+    const selfEncryptionKey = selfEnc
+      ? { userId, keyId: selfEnc.id, fingerprint: selfEnc.fingerprint, publicKey: selfEnc.publicKey }
+      : null;
+    onStep('Verifying signed folder policy…');
+    const policyResponse = await api.getFolderPolicy(folderId, context.policyVersion, reqOpts);
+    assertActive(signal, sessionEpoch);
+    onStep('Encrypting on this device…');
+    const upload = await encryptFileForUpload({
+      file,
+      metadata: encryptedMetadata(file),
+      ...(!isVersion ? { documentName: title, category: normalizeCategoryValue(category) } : {}),
+      mimeType: file.type || 'application/octet-stream',
+      context,
+      signer,
+      policyResponse,
+      selfEncryptionKey,
+    });
+    assertActive(signal, sessionEpoch);
+    form = upload.form;
   }
 
-  onStep('Verifying signed folder policy…');
-  const policyResponse = await api.getFolderPolicy(folderId, context.policyVersion, reqOpts);
-  assertActive(signal, sessionEpoch);
-  onStep('Encrypting on this device…');
-  const { form } = await prepareBackendUpload({
-    file,
-    metadata: encryptedMetadata(file),
-    mimeType: file.type || 'application/octet-stream',
-    context,
-    signer,
-    policyResponse,
-    selfEncryptionKey,
-    ...(context.maxCiphertextBytes ? { maxCiphertextBytes: context.maxCiphertextBytes } : {}),
-  });
-  assertActive(signal, sessionEpoch);
-  onStep('Uploading encrypted version…');
-  return api.createDocumentVersion(documentId, form, reqOpts);
+  onStep(isVersion ? 'Uploading encrypted version…' : 'Uploading encrypted file…');
+  return isVersion
+    ? api.createDocumentVersion(documentId, form, reqOpts)
+    : api.uploadDocument(folderId, form, reqOpts);
 }
 
 async function fetchBundle(versionId, retry = true, reqOpts = {}) {
@@ -199,7 +165,7 @@ export async function openVersion({
     };
   }
 
-  const opened = await openBackendDocument({
+  const opened = await decryptAndVerifyFile({
     evidence: m,
     ciphertext,
     userId,

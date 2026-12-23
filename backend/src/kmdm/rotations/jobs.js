@@ -1,4 +1,4 @@
-const { roleListSql } = require('../access-policy');
+const { roleListSql } = require('../folder-access');
 const { effectiveRotationStatusSql } = require('./mysql-folder-rotation-queue');
 const { isLatestRotationSql, rotationAwaitingOwnerSql } = require('./rotation-progress');
 const { claimRotation, renewRotationLease } = require('./leases');

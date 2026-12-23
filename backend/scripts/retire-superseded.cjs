@@ -2,8 +2,8 @@
 // Run without flags first. Only --apply changes the DB. The worker owns file deletion.
 const { loadConfig, loadDotEnv } = require('../src/config');
 const { createLocalObjectStorage } = require('../src/storage/local-object-storage');
-const { resolveRecipients, matchesRecipientSnapshot } = require('../src/kmdm/recipients');
-const { sha256Hex, verifyDocumentUpload } = require('../src/kmdm/manifest');
+const { resolveRecipients, matchesRecipientSnapshot } = require('../src/kmdm/folder-recipients');
+const { sha256Hex, verifyDocumentUpload } = require('../src/kmdm/verify-document-manifest');
 const { readFolderState } = require('../src/kmdm/session-coordinator');
 const { isLatestRotationSql } = require('../src/kmdm/rotations/rotation-progress');
 const { retireSupersededPayload } = require('../src/kmdm/rotations/retire-revision');

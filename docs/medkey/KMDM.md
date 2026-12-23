@@ -21,7 +21,7 @@ Bản tích hợp giữ xác minh X.509 cho các thay đổi thành viên ở ch
 
 ### Lịch sử phiên khóa
 
-[Quy tắc dùng chung](../../shared/kmdm/policy.mjs) và [truy vấn phía máy chủ](../../backend/src/kmdm/session-coordinator.js) tách hai thao tác. Các đường dẫn bên dưới dùng tiền tố `/api/v1`.
+[Quy tắc dùng chung](../../shared/kmdm/folder-role-permissions.mjs) và [truy vấn phía máy chủ](../../backend/src/kmdm/session-coordinator.js) tách hai thao tác. Các đường dẫn bên dưới dùng tiền tố `/api/v1`.
 
 | API | Owner | Editor | Viewer |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Bản tích hợp giữ xác minh X.509 cho các thay đổi thành viên ở ch
 
 1. Chọn **Sync access**. Trình duyệt đối chiếu bản nguồn với bản chờ duyệt trước khi ký. Khi phát hiện một bản chờ duyệt không khớp, Owner thấy **Reject update**. Nếu lỗi do mất kết nối hoặc thiếu khóa trên thiết bị, xử lý lỗi đó trước khi thử lại.
 2. Chọn **Reject update**, ghi lý do ngắn gọn, tránh thông tin bệnh nhân. Nhấn **Reject and requeue** và xác thực lại. [Giao diện](../../src/components/RotationAction.jsx) giữ nguyên dữ liệu nếu người dùng hủy.
-3. [Backend](../../backend/src/kmdm/rotations/rotation-router.js) kiểm tra phiên, CSRF, xác thực lại còn hạn, quyền Owner, chính sách và lượt xử lý hiện tại. Yêu cầu từ chối chứa `generation`, `rejectedItemIds` và `reason`. Nhật ký chỉ ghi số lượng và mã băm của quyết định cùng thông tin thao tác. Lý do dạng văn bản không được lưu trong nhật ký.
+3. [Backend](../../backend/src/kmdm/rotations/rotation-work-router.js) kiểm tra phiên, CSRF, xác thực lại còn hạn, quyền Owner, chính sách và lượt xử lý hiện tại. Yêu cầu từ chối chứa `generation`, `rejectedItemIds` và `reason`. Nhật ký chỉ ghi số lượng và mã băm của quyết định cùng thông tin thao tác. Lý do dạng văn bản không được lưu trong nhật ký.
 4. [Giao dịch MySQL](../../backend/src/kmdm/rotations/mysql-rotation-repository.js) hủy tất cả kết quả chờ duyệt của lượt đó vì chữ ký duyệt bao trùm toàn bộ lượt. Bản đang hoạt động và phiên bản tài liệu được giữ nguyên. Tác vụ quay về `PENDING`. Chọn **Sync access** lần nữa để tạo lượt mới và xác minh lại. Chữ ký cũ không thể kích hoạt lượt mới.
 
 Cả `POST /rotations/:id/retry` và `POST /key-rotations/:id/retry` dùng cùng bộ kiểm tra. **Retry sync** cho tác vụ `FAILED` vẫn dùng yêu cầu rỗng kèm xác thực lại. [Hợp đồng dữ liệu](../../shared/kmdm/rotation-retry.mjs) và [kiểm thử từ chối, phát lại, lỗi giao dịch](../../backend/test/rotation-rejection.test.js).
@@ -79,10 +79,10 @@ Bảng áp dụng cho nhân viên đang hoạt động, tư cách thành viên `
 
 ### Theo dấu nút Upload
 
-1. **Đọc quyền.** [Giao diện](../../src/api/endpoints.js) gọi `GET /api/v1/folders/:id?include=capabilities`. [Router](../../backend/src/folders/folder-router.js) lấy tư cách thành viên theo người dùng đã đăng nhập. [KMDM](../../backend/src/kmdm/access-policy.js) dùng [bảng quyền](../../shared/kmdm/policy.mjs) và trạng thái hồ sơ để trả 13 giá trị đúng hoặc sai. API danh sách cũng hỗ trợ tham số này. Client cũ bỏ qua tham số vẫn nhận cấu trúc cũ.
+1. **Đọc quyền.** [Giao diện](../../src/api/endpoints.js) gọi `GET /api/v1/folders/:id?include=capabilities`. [Router](../../backend/src/folders/folder-router.js) lấy tư cách thành viên theo người dùng đã đăng nhập. [KMDM](../../backend/src/kmdm/folder-access.js) dùng [bảng quyền](../../shared/kmdm/folder-role-permissions.mjs) và trạng thái hồ sơ để trả 13 giá trị đúng hoặc sai. API danh sách cũng hỗ trợ tham số này. Client cũ bỏ qua tham số vẫn nhận cấu trúc cũ.
 2. **Hiển thị.** [Bộ xử lý quyền](../../src/utils/permissions.js) kết hợp giới hạn máy chủ với quy tắc dùng chung. [Trang hồ sơ](../../src/pages/FolderDetail.jsx) khóa nút khi `canUpload=false`. [Trang tải lên](../../src/pages/UploadDocument.jsx) kiểm tra lại khi mở liên kết trực tiếp. [Mock](../../src/api/mock.js) dùng cùng bảng quyền. Trình duyệt còn kiểm tra khóa trên thiết bị.
 3. **Thực thi.** Khi xin ngữ cảnh tải lên và khi ghi tệp, [repository tài liệu](../../backend/src/documents/mysql-document-repository.js) khóa dòng hồ sơ và thành viên bằng `FOR UPDATE` rồi gọi `hasFolderPermission`. Backend không dùng vai trò hay cờ quyền từ trình duyệt làm căn cứ cấp quyền. Nếu Editor bị hạ xuống Viewer sau khi đã mở trang, thao tác ghi sẽ bị từ chối. Giao diện cập nhật khi tải lại dữ liệu hồ sơ.
-4. **Phân phối.** [Bộ chọn người nhận](../../backend/src/kmdm/recipients.js) lấy khóa công khai đang hoạt động theo thành viên, đối chiếu danh sách với ngữ cảnh đã cấp. [Bộ xác minh](../../backend/src/kmdm/manifest.js) kiểm tra chữ ký và bản mô tả. [Bộ phân phối](../../backend/src/kmdm/distribution.js) ghi từng `DEK_Envelope`, khi đọc chỉ trả bản bọc khớp người dùng, lần tham gia và khóa của họ.
+4. **Phân phối.** [Bộ chọn người nhận](../../backend/src/kmdm/folder-recipients.js) lấy khóa công khai đang hoạt động theo thành viên, đối chiếu danh sách với ngữ cảnh đã cấp. [Bộ xác minh](../../backend/src/kmdm/verify-document-manifest.js) kiểm tra chữ ký và bản mô tả. [Bộ phân phối](../../backend/src/kmdm/dek-envelopes.js) ghi từng `DEK_Envelope`, khi đọc chỉ trả bản bọc khớp người dùng, lần tham gia và khóa của họ.
 
 ### Bằng chứng trên Chrome và MySQL 8
 
@@ -108,9 +108,9 @@ Dùng hai tài khoản thử trên Express ở chế độ phiên đăng nhập,
 | Phần KMDM | Điểm vào | Dữ liệu cần kiểm tra |
 | --- | --- | --- |
 | Danh bạ khóa | [Đăng ký và khôi phục](../../backend/src/kmdm/registry/mysql-key-enrollment-repository.js), [tra cứu](../../backend/src/kmdm/registry/mysql-key-directory.js) | `User_Key`, `User_Session` và `Audit_Log`. |
-| Quyền và chính sách | [Thay đổi thành viên](../../backend/src/kmdm/membership-policy.js), [xác minh chữ ký Owner](../../backend/src/kmdm/policy-signatures.js) | `Folder_Membership`, `Folder_Policy_Context`, `Folder_Policy`. Việc thay đổi và tạo tác vụ dùng chung giao dịch. |
+| Quyền và chính sách | [Thay đổi thành viên](../../backend/src/kmdm/folder-membership-changes.js), [xác minh chữ ký Owner](../../backend/src/kmdm/verify-folder-policy.js) | `Folder_Membership`, `Folder_Policy_Context`, `Folder_Policy`. Việc thay đổi và tạo tác vụ dùng chung giao dịch. |
 | Trạng thái, điều phối và ký duyệt | [Phiên khóa](../../backend/src/kmdm/session-coordinator.js), [điều kiện nhận việc](../../backend/src/kmdm/rotations/leases.js), [ghi kết quả](../../backend/src/kmdm/rotations/mysql-rotation-repository.js) | `Folder_Rotation_Job`, `Document_Version` và `Crypto_Revision`. |
-| Tải lên và phân phối | [Chọn người nhận](../../backend/src/kmdm/recipients.js), [kiểm tra chữ ký](../../backend/src/kmdm/manifest.js), [phân phối](../../backend/src/kmdm/distribution.js) | `Upload_Context`, `User_Key`, `Crypto_Revision` và `DEK_Envelope`. |
+| Tải lên và phân phối | [Chọn người nhận](../../backend/src/kmdm/folder-recipients.js), [kiểm tra chữ ký](../../backend/src/kmdm/verify-document-manifest.js), [phân phối](../../backend/src/kmdm/dek-envelopes.js) | `Upload_Context`, `User_Key`, `Crypto_Revision` và `DEK_Envelope`. |
 | Nhật ký | [Dịch vụ audit dùng chung](../../backend/src/audit/audit-service.js), [quyền xem](../../backend/src/audit/audit-router.js) | `Audit_Log`, lọc theo tư cách hiện tại trong `Folder_Membership` khi xem nhật ký hồ sơ. |
 
 **Cách chạy lại.** Từ thư mục gốc, dùng `npm --prefix backend test` cho [kiểm thử API và hạ quyền](../../backend/test/kmdm-access.test.js), `npm run test:e2e` cho [kiểm thử mock](../../test-e2e/kmdm-mock.mjs) và giao diện. [Kịch bản MySQL](../../backend/scripts/smoke-documents.cjs) chạy bằng `npm --prefix backend run smoke:documents` trên DB thử đã migrate. Kịch bản này tạo dữ liệu mới, dùng xác thực dev nội bộ và kiểm tra thêm việc thu hồi quyền qua hai phiên bản tài liệu.
@@ -119,7 +119,7 @@ Dùng hai tài khoản thử trên Express ở chế độ phiên đăng nhập,
 
 | Phần | Người trình bày cần giải thích | Mã nguồn và dữ liệu đối chiếu |
 | --- | --- | --- |
-| **Frontend** | Trình duyệt tạo hai cặp khóa, kiểm tra người nhận, ký, mã hóa, giải mã và khôi phục. | [vault.js](../../src/services/vault.js), [enrollment.js](../../src/crypto/keys/enrollment.js), [backend-crypto.js](../../src/services/backend-crypto.js), [DocumentRecovery.jsx](../../src/components/DocumentRecovery.jsx). Khóa riêng chỉ tồn tại trong bộ nhớ của tab. |
+| **Frontend** | Trình duyệt tạo hai cặp khóa, kiểm tra người nhận, ký, mã hóa, giải mã và khôi phục. | [vault.js](../../src/services/vault.js), [enrollment.js](../../src/crypto/keys/enrollment.js), [mã hóa](../../src/crypto/documents/encrypt-file-for-upload.js), [giải mã](../../src/crypto/documents/decrypt-and-verify-file.js), [DocumentRecovery.jsx](../../src/components/DocumentRecovery.jsx). Khóa riêng chỉ tồn tại trong bộ nhớ của tab. |
 | **Backend** | API xác thực người dùng, kiểm tra bằng chứng sở hữu khóa, quyền trên hồ sơ và chữ ký. Backend điều phối việc phân phối khóa và đổi khóa. | [API khóa](../../backend/src/kmdm/registry/keys-router.js), [kiểm tra bản sao](../../backend/src/kmdm/registry/key-backup.js), [kho khóa](../../backend/src/kmdm/registry/mysql-key-enrollment-repository.js), [tài liệu](../../backend/src/documents/mysql-document-repository.js), [đổi khóa](../../backend/src/kmdm/rotations/mysql-rotation-repository.js). |
 | **Data** | Chỉ ra tài khoản nào sở hữu khóa nào, thành viên nào nhận được bản bọc của từng bản mã và sự kiện nào làm thay đổi dữ liệu. | `User`, `User_Session`, `User_Key`, `Folder_Membership`, `Folder_Policy`, `Document_Version`, `Crypto_Revision`, `DEK_Envelope`, `Folder_Rotation_Job` và `Audit_Log`. Xem [các migration](../../backend/migrations/). |
 | **Kiểm thử** | Dùng trình duyệt sạch để tái hiện lỗi, so sánh tệp trước và sau, đối chiếu mã khóa và các lần đổi khóa. | [Luồng reset và khôi phục](../../test-e2e/password-recovery.mjs), [giao dịch và chữ ký backend](../../backend/test/key-backup-reprotection.test.js), [kiểm tra liên thông](../../test-fe-be/integration.test.mjs). |
@@ -138,8 +138,8 @@ Dùng hai tài khoản thử trên Express ở chế độ phiên đăng nhập,
 ### Từ đăng ký đến đọc tài liệu
 
 1. **Đăng ký.** Trình duyệt tạo `SIGN` và `ENC`. Backend cấp thử thách có thời hạn. Trình duyệt ký thử thách hoặc giải mã giá trị thử tương ứng. Khóa chuyển từ `PENDING_VERIFICATION` sang `ACTIVE` sau khi có bản sao và bằng chứng hợp lệ. Xem [key-challenges.js](../../backend/src/kmdm/registry/key-challenges.js).
-2. **Tải lên.** Owner hoặc Editor lấy ngữ cảnh tải lên. `verifyRecipientSetAgainstSignedPolicy` kiểm tra danh sách người nhận theo chính sách Owner đã ký. `prepareBackendUpload` mã hóa nội dung, bọc DEK riêng cho từng người và ký bản mô tả chứa định danh cùng các giá trị băm. Backend kiểm tra lại quyền, khóa và chữ ký trước khi ghi.
-3. **Đọc.** Backend kiểm tra thành viên còn hiệu lực và trả bản mã cùng bản bọc của chính người yêu cầu. `openBackendDocument` kiểm tra các định danh, chữ ký và giá trị băm, mở DEK bằng khóa `ENC` tương ứng, giải mã rồi kiểm tra nội dung. Bản mã nằm trong kho tệp. Cơ sở dữ liệu vẫn chứa một số thông tin như tiêu đề, mã bệnh nhân và mã đợt điều trị.
+2. **Tải lên.** Owner hoặc Editor lấy ngữ cảnh tải lên. `verifyRecipientSetAgainstSignedPolicy` kiểm tra danh sách người nhận theo chính sách Owner đã ký. [encryptFileForUpload](../../src/crypto/documents/encrypt-file-for-upload.js) mã hóa nội dung, bọc DEK riêng cho từng người và ký bản mô tả chứa định danh cùng các giá trị băm. Backend kiểm tra lại quyền, khóa và chữ ký trước khi ghi.
+3. **Đọc.** Backend kiểm tra thành viên còn hiệu lực và trả bản mã cùng bản bọc của chính người yêu cầu. [decryptAndVerifyFile](../../src/crypto/documents/decrypt-and-verify-file.js) kiểm tra các định danh, chữ ký và giá trị băm, mở DEK bằng khóa `ENC` tương ứng, giải mã rồi kiểm tra nội dung. Bản mã nằm trong kho tệp. Cơ sở dữ liệu vẫn chứa một số thông tin như tiêu đề, mã bệnh nhân và mã đợt điều trị.
 4. **Thêm, thu hồi hoặc đổi quyền.** Backend ghi chính sách mới và điều phối công việc đổi khóa. Owner hoặc Editor có nguồn giải mã chuẩn bị bản mã và các bản bọc mới. Owner kiểm tra rồi ký duyệt. Bản mã cũ chuyển sang `SUPERSEDED`, bản mới thành `ACTIVE`, còn `Document_Version` giữ nguyên. Nếu thiếu khóa, máy thực hiện hoặc xác nhận của Owner, công việc có thể chờ ở `WAITING_FOR_KEY`, `WAITING_FOR_CLIENT` hoặc `WAITING_FOR_OWNER`. Xem [rotation.js](../../src/services/rotation.js) và [thử nghiệm thêm, thu hồi Viewer](README.md#bằng-chứng-thêm-và-thu-hồi-viewer).
 
 ## 4. Nguyên nhân và bản sửa sau reset

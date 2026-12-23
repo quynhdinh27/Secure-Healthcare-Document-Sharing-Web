@@ -6,7 +6,9 @@ import { nDoc, nFolder } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
 import { useDeviceAccess } from '../components/DeviceAccessProvider';
 import { rememberDeletion } from '../components/FolderDeletionProgress';
-import { ActivityPanel, KeySessionBanner, MembersPanel, loadMembers } from '../components/FolderParts';
+import { FolderActivityPanel } from '../components/FolderActivityPanel';
+import { KeySessionBanner } from '../components/KeySessionBanner';
+import { FolderMembersPanel, loadMembers } from '../components/FolderMembersPanel';
 import { useReauth, useRouteGuard, useToast } from '../components/Providers';
 import { Async, Button, Field, Modal, Notice, Pagination, RestrictedButton, RoleBadge, SearchInput, Table } from '../components/ui';
 import { FolderRail } from '../components/FolderBrowser';
@@ -360,14 +362,14 @@ function FolderContent({ folderId, initialTab, tick, setTick }) {
             <div id="panel-members" role="tabpanel" aria-labelledby="tab-members" hidden={tab !== 'members'}>
               {tab === 'members' && (
                 <Async state={mem}>
-                  {(rows) => <MembersPanel folder={f} members={rows} reload={() => setTick((t) => t + 1)} />}
+                  {(rows) => <FolderMembersPanel folder={f} members={rows} reload={() => setTick((t) => t + 1)} />}
                 </Async>
               )}
             </div>
 
             <div id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" hidden={tab !== 'activity'}>
               {tab === 'activity' && caps.canViewFolderActivity && (
-                <ActivityPanel folderId={f.id} />
+                <FolderActivityPanel folderId={f.id} />
               )}
             </div>
 

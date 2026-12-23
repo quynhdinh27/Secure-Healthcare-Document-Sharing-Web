@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { createFolderPolicyVerifiers } = require('../src/kmdm/policy-signatures');
-const { verifyDocumentUpload, verifyManifestSignature } = require('../src/kmdm/manifest');
-const { recipientSnapshot, matchesRecipientSnapshot } = require('../src/kmdm/recipients');
+const { createFolderPolicyVerifiers } = require('../src/kmdm/verify-folder-policy');
+const { verifyDocumentUpload, verifyManifestSignature } = require('../src/kmdm/verify-document-manifest');
+const { recipientSnapshot, matchesRecipientSnapshot } = require('../src/kmdm/folder-recipients');
 const { createSignedUpload, createSigner, createUploadContextFixture, sha256Hex } = require('./helpers/document-fixtures');
 
 test('the Owner signs the whole change context, including the target membership and proposed roles', async () => {

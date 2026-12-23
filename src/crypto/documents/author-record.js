@@ -2,6 +2,7 @@ import { bytes, canonicalBytes, text } from '../encoding.js'
 import { signRecord } from '../primitives/ecdsa.js'
 import { hashBytes, hashRecord } from '../primitives/sha256.js'
 
+// Only mock uploads use this record format. Both protocols share the container below.
 export async function createAuthorRecord(file, metadata, target, signer) {
   return signRecord({
     purpose: 'author-record/v1', documentId: target.documentId, versionId: target.versionId,

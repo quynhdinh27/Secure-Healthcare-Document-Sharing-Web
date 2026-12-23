@@ -1,8 +1,10 @@
 # MedKey — Secure Healthcare Document Sharing Web
 
+**[Tra mã nguồn theo chức năng](docs/medkey/SOURCE-MAP.md)** · Từ câu hỏi khi demo, mở thẳng hàm xử lý, API và [sơ đồ database](docs/medkey/SOURCE-MAP.md#6-database). Bắt đầu với [mã hóa file khi upload](src/crypto/documents/encrypt-file-for-upload.js), [giải mã khi tải về](src/crypto/documents/decrypt-and-verify-file.js) hoặc [quyền theo role](shared/kmdm/folder-role-permissions.mjs).
+
 **MedKey trên máy cá nhân.** Chạy `npm run deploy:local` từ thư mục gốc trên Linux để mở bản build tại [127.0.0.1:4180](http://127.0.0.1:4180). Bản này dùng API thật và MySQL riêng với dữ liệu mẫu. Xem [tài khoản, cách sao lưu và kết quả kiểm thử triển khai](docs/medkey/DEPLOY.md).
 
-**MedKey · KMDM.** Mở [báo cáo kỹ thuật và ảnh kiểm thử](docs/medkey/KMDM.md) để đối chiếu quyền Owner, Editor, Viewer và cách khôi phục khóa. Xem [module trong Express](backend/src/kmdm/index.js) và [bảng quyền chung cho backend, giao diện và mock](shared/kmdm/policy.mjs). Khi đóng gói máy chủ, giữ `shared/` cùng cấp với `backend/`. Đã thử với Node.js 24.14.0.
+**MedKey · KMDM.** Mở [báo cáo kỹ thuật và ảnh kiểm thử](docs/medkey/KMDM.md) để đối chiếu quyền Owner, Editor, Viewer và cách khôi phục khóa. Xem [module trong Express](backend/src/kmdm/index.js) và [bảng quyền chung cho backend, giao diện và mock](shared/kmdm/folder-role-permissions.mjs). Khi đóng gói máy chủ, giữ `shared/` cùng cấp với `backend/`. Đã thử với Node.js 24.14.0.
 
 Ứng dụng chia sẻ hồ sơ bệnh án điện tử mã hóa đầu-cuối phía trình duyệt (**Client-Side End-to-End Encrypted Clinical Document Sharing**) được thiết kế như **phân hệ trao đổi hồ sơ lâm sàng bảo mật gắn trong hệ thống quản lý bệnh viện tổng thể (`MedCore HIS`)** dành cho đội ngũ y bác sĩ và quản trị viên bệnh viện.
 
@@ -14,14 +16,14 @@
 - **Nâng cấp MySQL** bằng `npm --prefix backend run migrate` sau khi sao lưu. Có 26 tệp từ 000 đến 024. Giữ nguyên cả `023_add_signing_certificates.sql` và `023_complete_devices_compromise_and_sessions.sql` vì bộ chạy dùng tên tệp đầy đủ. Không đổi số hay xóa lịch sử migration trên máy đã chạy một trong hai tệp.
 - **Quản lý thành viên** ở chế độ `session` cần [CA công khai và chứng chỉ cho khóa ký của Owner](backend/README.md#cấp-chứng-chỉ-ký-cho-tài-khoản-demo). Xem [cấu hình dịch vụ local](docs/medkey/DEPLOY.md#chứng-chỉ-cho-thao-tác-thành-viên).
 - **Mã hóa & Ký số tại trình duyệt (`WebCrypto` + `hash-wasm` Argon2id):**
-  - **`AES-256-GCM`:** Mã hóa tệp bệnh án và bản ghi tác giả (`AuthorRecord` chứa tên tệp gốc, MIME gốc và `plaintextSha256`) bằng khóa `DEK` độc lập cho từng phiên bản/revision.
+  - **`AES-256-GCM`:** Mỗi bản mã dùng một khóa `DEK` riêng để mã hóa gói gồm tệp, metadata gốc và `AuthorRecord` đã ký. Bản ghi này chứa `contentSha256` và `metadataSha256`.
   - **`RSA-OAEP-3072` (SHA-256):** Bọc `DEK` riêng biệt cho từng thành viên đang hoạt động trong hồ sơ điều trị (`DEK_Envelope`).
   - **`ECDSA P-256` (SHA-256, RFC 8785 Canonical JSON):** Ký xác thực chính sách thành viên hồ sơ (`Folder Policy`), manifest tài liệu/phiên bản và lệnh kích hoạt xoay khóa (`Rotation Commit`).
   - **`Argon2id`:** Niêm phong bản sao lưu khóa riêng tư bằng cụm mật khẩu khôi phục (`Recovery Passphrase`) trước khi gửi lên máy chủ; máy chủ không bao giờ nhìn thấy khóa riêng tư, `DEK` dạng rõ hay nội dung tệp bệnh án.
 - **Phía máy chủ (`Express 5` + `MySQL 8`, migrations `000`–`024`):**
   - Quản lý phiên đăng nhập bằng cookie `HttpOnly`, kiểm tra `X-CSRF-Token` trên các thao tác ghi và yêu cầu xác thực lại mật khẩu (`Reauthentication`) cho các hành động nhạy cảm (thiết lập khóa, báo lộ khóa, thu hồi thiết bị, Admin cấp lại mật khẩu, xóa hồ sơ, retry xoay khóa).
   - Xác minh chữ ký `ECDSA` và cấu trúc `DEK_Envelope` ngay khi nhận upload/policy/commit.
-  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời (`upload-budget.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (`Folder_Deletion_Retry` — migration `022`).
+  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời (`upload-budget.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (lịch thử lại trong `Folder_Deletion_Operation` theo migration `022`).
 
 ---
 
@@ -81,7 +83,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 | `npm run test:e2e` | **180 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
 | `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |
 | `npm test` | Chạy liên tiếp `test:crypto` + `test:e2e` + `test:integration` |
-| `npm run evidence:check` | Đối chiếu chỉ mục API với mã hiện tại. Dùng `npm run evidence` để tạo lại sau khi cập nhật. |
+| `npm run evidence:check` | Đối chiếu các API và số dòng của từng hàm trong bảng tra với mã hiện tại. Dùng `npm run evidence` để tạo lại sau khi cập nhật. |
 | `npm run build` | Đóng gói bản production frontend qua Vite (kèm bộ font biến thiên tự host `Mona Sans Variable` & `Geist Mono Variable` trong `public/fonts/`) |
 
 ---

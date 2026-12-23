@@ -1,8 +1,7 @@
-const { getFolderPermissions } = require('./policy/folder-permissions');
 const { escape } = require('mysql2');
 const {
   rolesForAction, hasFolderPermission, canDeleteNote, folderCapabilities,
-} = require('../../../shared/kmdm/policy.mjs');
+} = require('../../../shared/kmdm/folder-role-permissions.mjs');
 
 // Only static policy roles can enter SQL. User IDs and request values stay bound parameters.
 function roleListSql(action) {
@@ -14,6 +13,16 @@ function roleListSql(action) {
 function rolePredicateSql(action) {
   const list = roleListSql(action);
   return rolesForAction(action).length === 1 ? `= ${list}` : `IN (${list})`;
+}
+
+// Keep the permissions shape used by existing clients, with the same source
+// of role decisions as the newer, opt-in capabilities response.
+const actions = ['read', 'renameFolder', 'upload', 'updateDocument', 'deleteDocument', 'deleteFolder', 'manageMembers'];
+
+function getFolderPermissions(membership, readyForUpload) {
+  const permissions = Object.fromEntries(actions.map(action => [action, hasFolderPermission(membership, action)]));
+  permissions.upload &&= readyForUpload === true;
+  return permissions;
 }
 
 function presentFolder({ folder, membership, readyForUpload }, includeCapabilities, detail = false) {
@@ -56,5 +65,5 @@ function createActiveStaffGuard({ requireExplicitType = false, requireExplicitSt
 
 module.exports = {
   rolesForAction, roleListSql, rolePredicateSql, hasFolderPermission, canDeleteNote, folderCapabilities,
-  presentFolder, createActiveStaffGuard,
+  getFolderPermissions, presentFolder, createActiveStaffGuard,
 };

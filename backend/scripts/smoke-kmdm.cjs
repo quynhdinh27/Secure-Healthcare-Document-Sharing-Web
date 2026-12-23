@@ -108,6 +108,9 @@ async function main() {
     assert.equal((await post(base + '/members', owner, addEditor, 422)).code, 'SIGNING_CERTIFICATE_REQUIRED');
     await ca.issue(owner.userId, signingKeyId);
     await post(base + '/members', owner, addEditor, 202);
+    const policy = await call(base + '/policies/2?includeKeys=1', owner.userId, 200);
+    assert.equal(policy.signedPolicy.signingKeyId, signingKeyId);
+    assert.equal(policy.signedPolicy.ownerSignature, addEditor.ownerSignature);
     console.log('PASS  missing Owner certificate rejected, same signed change accepted after X.509 provisioning');
     const bytes = Buffer.from('KMDM round-trip');
     const context = await post(base + '/upload-contexts', owner, { purpose: 'NEW_DOCUMENT' }, 201);

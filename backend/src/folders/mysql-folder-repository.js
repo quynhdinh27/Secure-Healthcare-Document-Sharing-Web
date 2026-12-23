@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
-const { rolePredicateSql, hasFolderPermission } = require('../kmdm/access-policy');
-const { createPolicyContext, commitMemberChange } = require('../kmdm/membership-policy');
+const { rolePredicateSql, hasFolderPermission } = require('../kmdm/folder-access');
+const { createPolicyContext, commitMemberChange } = require('../kmdm/folder-membership-changes');
 const { createSessionCoordinator, folderCryptoState, isFolderReady } = require('../kmdm/session-coordinator');
 const { createRotationJobs } = require('../kmdm/rotations/jobs');
 const { cancelMysqlFolderRotations, effectiveRotationStatusSql } = require('../kmdm/rotations/mysql-folder-rotation-queue');
