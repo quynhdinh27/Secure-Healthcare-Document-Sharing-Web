@@ -12,7 +12,7 @@ import { FolderRecents } from '../components/RecentDocuments';
 import { Icon } from '../components/Icons';
 import { useToast } from '../components/Providers';
 import { signInitialFolderPolicy } from '../crypto';
-import { signBackendInitialFolderPolicy } from '../services/backend-crypto';
+import { signFolderCreation } from '../crypto/keys/sign-folder-policy.js';
 import { activeKey, loadKeys, loadSigner } from '../services/vault';
 import { FolderDeletionProgress } from '../components/FolderDeletionProgress';
 import { fmtDate } from '../utils/format';
@@ -295,7 +295,7 @@ function CreateFolder({ prefill, onClose, onCreated }) {
           signedInitialPolicy,
         });
       } else {
-        const signedPolicy = await signBackendInitialFolderPolicy({
+        const signedPolicy = await signFolderCreation({
           folder: { folderId, name, patientRef, treatmentReference },
           ownerId: user.id,
           signer,

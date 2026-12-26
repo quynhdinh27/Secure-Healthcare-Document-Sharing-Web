@@ -1,5 +1,5 @@
 const { randomBytes, randomUUID } = require('node:crypto');
-const { hasFolderPermission, rolePredicateSql } = require('./access-policy');
+const { hasFolderPermission, rolePredicateSql } = require('./folder-access');
 
 // Caller holds a transaction through context creation or the entire signed commit.
 async function createPolicyContext(connection, ownerId, folderId, action, target) {

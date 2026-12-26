@@ -9,7 +9,8 @@ import {
 import { deriveArgon2id } from '../crypto/argon2';
 import { canonicalBytes } from '../crypto/encoding';
 import { deriveSilentBackupPassphrase } from '../crypto/keys/legacy-passphrase';
-import { sha256Hex, signCanonicalPayload } from './backend-crypto';
+import { sha256Hex } from '../crypto/primitives/sha256.js';
+import { signCanonicalPayload } from '../crypto/primitives/ecdsa.js';
 import { PASSPHRASE_BACKUP } from '../crypto/keys/backup';
 import { reprotectPrivateKey } from '../crypto/keys/enrollment';
 import { discardLegacyHandles, loadRecipientKey, ROTATION_SOURCE_KEY, saveRecoveredKeys } from '../crypto/keys/storage';

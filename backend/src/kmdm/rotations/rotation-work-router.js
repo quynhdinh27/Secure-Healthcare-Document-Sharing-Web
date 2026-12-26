@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
-const { sha256Hex } = require('../manifest');
+const { sha256Hex } = require('../verify-document-manifest');
 const { createUploadBudget } = require('../../upload-budget');
 const { parseRotationRetry } = require('../../../../shared/kmdm/rotation-retry.mjs');
 

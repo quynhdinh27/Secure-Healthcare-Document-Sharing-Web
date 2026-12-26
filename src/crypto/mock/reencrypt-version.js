@@ -1,6 +1,6 @@
 import { requiredStrings } from '../encoding.js'
-import { openVerifiedContainer } from '../documents/download.js'
-import { assertSameFields, rotationPurpose, sealContainer } from '../documents/manifest.js'
+import { openVerifiedContainer } from './download.js'
+import { assertSameFields, rotationPurpose, sealContainer } from './manifest.js'
 
 export async function prepareRotationItem({ source, expectedSource, target: rotationTarget, recipient, signer, trust }) {
   const target = structuredClone(rotationTarget)

@@ -1,6 +1,6 @@
 const express = require('express');
 
-const { rolesForAction, hasFolderPermission, presentFolder } = require('../kmdm/access-policy');
+const { rolesForAction, hasFolderPermission, presentFolder } = require('../kmdm/folder-access');
 
 function createFolderRouter({
   authenticate, folderRepository, verifyInitialFolderPolicy, verifyFolderPolicy, queueFolderRotation,

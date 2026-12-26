@@ -612,7 +612,7 @@ test('rotation repository uses FOR SHARE probe on commit uncertainty and support
   const express = require('express');
   const { createHash, randomUUID } = require('node:crypto');
   const { createMysqlRotationRepository } = require('../src/kmdm/rotations/mysql-rotation-repository');
-  const { createRotationWorkRouter } = require('../src/kmdm/rotations/rotation-router');
+  const { createRotationWorkRouter } = require('../src/kmdm/rotations/rotation-work-router');
   const { createFakeMysql } = require('./helpers/fake-mysql');
 
   // 1. MysqlRotationRepository.isObjectKeyReferenced uses transactional FOR SHARE

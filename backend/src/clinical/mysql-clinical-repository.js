@@ -1,4 +1,4 @@
-const { canDeleteNote, hasFolderPermission } = require('../kmdm/access-policy');
+const { canDeleteNote, hasFolderPermission } = require('../kmdm/folder-access');
 const { randomUUID } = require('node:crypto');
 
 function escapeLike(value) {

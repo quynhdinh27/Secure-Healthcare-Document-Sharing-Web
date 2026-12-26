@@ -1,4 +1,4 @@
-const { hasFolderPermission, canDeleteNote } = require('../kmdm/access-policy');
+const { hasFolderPermission, canDeleteNote } = require('../kmdm/folder-access');
 const { randomUUID } = require('node:crypto');
 const { normalizeNotificationOutput } = require('./mysql-clinical-repository');
 

@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { createAppFetch } = require('./helpers/app-fetch');
 const { createApp } = require('../src/server');
 const { createMysqlDocumentRepository } = require('../src/documents/mysql-document-repository');
-const { hasFolderPermission, folderCapabilities, canDeleteNote, roleListSql } = require('../src/kmdm/access-policy');
+const { hasFolderPermission, folderCapabilities, canDeleteNote, roleListSql } = require('../src/kmdm/folder-access');
 const { folderCryptoState, isFolderReady } = require('../src/kmdm/session-coordinator');
 
 const folderId = '11111111-1111-4111-8111-111111111111';

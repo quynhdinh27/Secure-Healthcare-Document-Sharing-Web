@@ -4,7 +4,7 @@ import { api } from '../api/endpoints';
 import { getAuthEpoch } from '../api/client';
 import { nRotation } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
-import { StagedVerificationError } from '../crypto/rotation/commit';
+import { StagedVerificationError } from '../crypto/rotation/staged-verification-error';
 import { ellipsisId } from '../utils/format';
 import { commitRotationAsOwner, rejectStagedRotation, retryFailedRotation, runRotation } from '../services/rotation';
 import { useDeviceAccess } from './DeviceAccessProvider';

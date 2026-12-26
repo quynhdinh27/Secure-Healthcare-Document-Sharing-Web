@@ -1,7 +1,7 @@
 import { bytes, fromBase64url } from '../encoding.js'
 import { decryptAesGcm } from '../primitives/aes-gcm.js'
 import { hashBytes, hashRecord } from '../primitives/sha256.js'
-import { unpackContainer } from './author-record.js'
+import { unpackContainer } from '../documents/author-record.js'
 import { unwrapOwnEnvelope } from './envelope.js'
 import {
   documentAad, rotationPurpose, verifyBoundSignature, verifyManifest, verifyOriginalManifest

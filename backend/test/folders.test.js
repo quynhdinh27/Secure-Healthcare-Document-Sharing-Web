@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { createAppFetch } = require('./helpers/app-fetch');
 const { test } = require('node:test');
 const { createApp } = require('../src/server');
-const { getFolderPermissions, hasFolderPermission } = require('../src/kmdm/policy/folder-permissions');
+const { getFolderPermissions, hasFolderPermission } = require('../src/kmdm/folder-access');
 
 const viewerPermissions = {
   read: true, renameFolder: false, upload: false, updateDocument: false,

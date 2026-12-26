@@ -1,17 +1,8 @@
 import { requiredStrings } from '../encoding.js'
-import { openVerifiedContainer } from '../documents/download.js'
-import { rotationPurpose } from '../documents/manifest.js'
+import { openVerifiedContainer } from './download.js'
+import { rotationPurpose } from './manifest.js'
 import { signRecord } from '../primitives/ecdsa.js'
-
-// Bind a review failure to the exact staged item the Owner examined.
-export class StagedVerificationError extends Error {
-  constructor({ rotationId, generation }, itemId, message, cause) {
-    super(message, { cause })
-    this.rotationId = rotationId
-    this.generation = Number(generation)
-    this.itemId = itemId
-  }
-}
+import { StagedVerificationError } from '../rotation/staged-verification-error.js'
 
 export async function prepareRotationCommit({ job: rotationJob, items, signer, recipient, trust }) {
   const job = structuredClone(rotationJob)

@@ -1,4 +1,4 @@
-import { canDeleteNote, folderCapabilities, hasFolderPermission } from '../../shared/kmdm/policy.mjs';
+import { canDeleteNote, folderCapabilities, hasFolderPermission } from '../../shared/kmdm/folder-role-permissions.mjs';
 
 export const RESTRICTED_REASON = {
   EDITOR_OR_OWNER: 'Requires Editor or Owner access',

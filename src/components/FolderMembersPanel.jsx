@@ -1,170 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../api/endpoints';
 import { USE_MOCK } from '../api/client';
-import { nEvent, nMember, nRotation, asList } from '../api/normalize';
+import { nMember, nRotation, asList } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
 import { signFolderPolicy } from '../crypto';
-import { signBackendPolicyContext } from '../services/backend-crypto';
-import { commitRotationAsOwner, findFolderRotation, runRotation } from '../services/rotation';
+import { signMembershipChange } from '../crypto/keys/sign-folder-policy.js';
+import { commitRotationAsOwner, runRotation } from '../services/rotation';
 import { loadSigner } from '../services/vault';
 import { getFolderCapabilities } from '../utils/permissions';
-import { fmtDateTime } from '../utils/format';
-import { useAsync } from '../utils/hooks';
 import { useDeviceAccess } from './DeviceAccessProvider';
-import RotationAction from './RotationAction';
-import { Button, ErrorState, Field, LoadOlderEvents, Loading, Modal, Notice, RestrictedButton, RoleBadge, StatusBadge, Table } from './ui';
+import { Button, Field, Modal, Notice, RestrictedButton, RoleBadge, StatusBadge, Table } from './ui';
 import { Icon } from './Icons';
 import { useToast } from './Providers';
-
-/* Quiet plain-language access-sync banner — invisible whenever folder is READY */
-export function KeySessionBanner({ folderId, policyVersion, caps, cryptoState, refreshing, onChanged, onRefreshFolder }) {
-  const canViewJob = caps.canPrepareRotation || caps.canCommitRotation;
-  const state = String(cryptoState || 'READY').toUpperCase();
-  const s = useAsync(async () => {
-    if (!canViewJob || state === 'READY') return null;
-    const job = await findFolderRotation(folderId, policyVersion);
-    return job && nRotation(job);
-  }, [folderId, policyVersion, canViewJob, state]);
-
-  if (state === 'READY') return null;
-  const job = s.data;
-  const message = {
-    WAITING_FOR_OWNER: caps.canCommitRotation ? 'Confirm pending access update to resume document access.' : 'Waiting for the folder owner to finish updating access.',
-    WAITING_FOR_KEY: `Waiting for ${job?.waitingFor?.join(', ') || 'a member'} to activate access.`,
-    WAITING_FOR_CLIENT: canViewJob ? 'Sync access to apply the latest permission change.' : 'Access update in progress.',
-    IN_PROGRESS: 'Access update in progress.',
-    PENDING: canViewJob ? 'Sync access to apply the latest permission change.' : 'Access update in progress.',
-    FAILED: caps.canCommitRotation ? 'Access update could not complete. Retry to resume.' : 'Access update interrupted. Contact the folder owner.',
-  }[job?.status ?? state] || 'Access update in progress.';
-
-  const handleDone = () => {
-    s.reload();
-    onChanged?.();
-  };
-
-  return (
-    <Notice
-      tone="warn"
-      action={canViewJob && job && job.status !== 'WAITING_FOR_KEY' ? (
-        <RotationAction job={job} caps={caps} onDone={handleDone} size="sm" />
-      ) : (
-        <Button
-          size="sm"
-          aria-disabled={refreshing || (canViewJob && s.loading)}
-          onClick={() => {
-            if (refreshing || (canViewJob && s.loading)) return;
-            onRefreshFolder();
-            if (canViewJob) s.reload();
-          }}
-        >
-          Refresh
-        </Button>
-      )}
-    >
-      <span>{canViewJob && s.loading ? 'Checking folder status…' : message}</span>
-    </Notice>
-  );
-}
-
-/* Folder Activity tab (Owner only) */
-export function ActivityPanel({ folderId }) {
-  const [state, setState] = useState({
-    scope: folderId, rows: [], nextCursor: null, loading: true, error: null, loadingMore: false, moreError: null,
-  });
-  const [reloadTick, setReloadTick] = useState(0);
-  const seqRef = useRef(0);
-
-  useEffect(() => {
-    const seq = ++seqRef.current;
-    setState({
-      scope: folderId, rows: [], nextCursor: null, loading: true, error: null, loadingMore: false, moreError: null,
-    });
-    api.listAuditEventsPage({ folderId, limit: 50 }).then(
-      (p) => {
-        if (seqRef.current !== seq) return;
-        const cleanRows = p.items
-          .map(nEvent)
-          .filter((e) => !/^(KEY_|ROTATION_|DEVICE_)/.test(e.type ?? ''));
-        setState({
-          scope: folderId,
-          rows: cleanRows,
-          nextCursor: p.nextCursor,
-          loading: false,
-          error: null,
-          loadingMore: false,
-          moreError: null,
-        });
-      },
-      (error) => {
-        if (seqRef.current !== seq) return;
-        setState({
-          scope: folderId, rows: [], nextCursor: null, loading: false, error, loadingMore: false, moreError: null,
-        });
-      },
-    );
-  }, [folderId, reloadTick]);
-
-  async function loadOlder() {
-    if (state.scope !== folderId || !state.nextCursor || state.loadingMore) return;
-    const seq = seqRef.current;
-    const cursor = state.nextCursor;
-    setState((prev) => ({ ...prev, loadingMore: true, moreError: null }));
-    try {
-      const p = await api.listAuditEventsPage({ folderId, limit: 50, before: cursor });
-      if (seqRef.current !== seq) return;
-      const cleanRows = p.items
-        .map(nEvent)
-        .filter((e) => !/^(KEY_|ROTATION_|DEVICE_)/.test(e.type ?? ''));
-      setState((prev) => ({
-        ...prev,
-        rows: [...prev.rows, ...cleanRows],
-        nextCursor: p.nextCursor,
-        loadingMore: false,
-        moreError: null,
-      }));
-    } catch (error) {
-      if (seqRef.current !== seq) return;
-      if (error?.status === 403) {
-        setState({
-          scope: folderId, rows: [], nextCursor: null, loading: false, error, loadingMore: false, moreError: null,
-        });
-        return;
-      }
-      setState((prev) => ({ ...prev, loadingMore: false, moreError: error }));
-    }
-  }
-
-  if (state.scope !== folderId || state.loading) return <Loading label="Loading folder activity…" />;
-  const accessDenied = state.error?.status === 403;
-  if (state.error && !accessDenied) {
-    return <ErrorState error={state.error} onRetry={() => setReloadTick((t) => t + 1)} />;
-  }
-  return (
-    <section className="worklist-panel" aria-label="Folder activity">
-      {!accessDenied && (
-        <Table
-          caption="Folder activity"
-          compact
-          rows={state.rows}
-          empty="No activity yet."
-          columns={[
-            { key: 'at', label: 'Time', width: '22%', render: (r) => <span className="tabular">{fmtDateTime(r.at)}</span> },
-            { key: 'label', label: 'Activity', width: '28%', wrap: true },
-            { key: 'actor', label: 'Member', width: '24%', wrap: true },
-            { key: 'item', label: 'Item', width: '26%', wrap: true, render: (r) => r.item || '—' },
-          ]}
-        />
-      )}
-      <LoadOlderEvents
-        hasMore={!!state.nextCursor}
-        loading={state.loadingMore}
-        error={state.moreError}
-        onLoad={loadOlder}
-        unavailableMessage={accessDenied ? 'Folder activity is visible to the folder owner only.' : undefined}
-      />
-    </section>
-  );
-}
 
 /* Transparent rotation completion helper run immediately after Owner updates membership */
 async function settleRotationTransparently(rotationId, userId, onStatus, caps) {
@@ -193,7 +40,7 @@ async function settleRotationTransparently(rotationId, userId, onStatus, caps) {
 }
 
 /* Members management tab — role-personalized controls + transparent rotation settlement */
-export function MembersPanel({ folder, members, reload }) {
+export function FolderMembersPanel({ folder, members, reload }) {
   const { user } = useAuth();
   const toast = useToast();
   const { ensureDeviceAccess } = useDeviceAccess();
@@ -216,7 +63,7 @@ export function MembersPanel({ folder, members, reload }) {
       response = await call({ contextId: ctx.contextId, signedPolicy });
     } else {
       const ctx = await api.createPolicyContext(folder.id, { action, ...target });
-      const ownerSignature = await signBackendPolicyContext({ context: ctx, signer, signingKeyId: signer.keyId });
+      const ownerSignature = await signMembershipChange({ context: ctx, signer, signingKeyId: signer.keyId });
       try {
         response = await call({ policyContextId: ctx.contextId, ownerSignature, signingKeyId: signer.keyId });
       } catch (error) {

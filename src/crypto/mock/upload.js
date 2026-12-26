@@ -1,6 +1,6 @@
 import { bytes, requiredStrings } from '../encoding.js'
 import { hashRecord } from '../primitives/sha256.js'
-import { createAuthorRecord, packContainer } from './author-record.js'
+import { createAuthorRecord, packContainer } from '../documents/author-record.js'
 import { sealContainer, updatePurpose, uploadPurpose } from './manifest.js'
 
 export async function prepareUpload({ file, metadata = {}, context: uploadContext, signer }) {

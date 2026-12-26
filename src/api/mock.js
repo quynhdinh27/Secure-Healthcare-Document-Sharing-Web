@@ -4,7 +4,7 @@
 // dùng bản sao của dữ liệu thử. Định dạng ký riêng của mock được mô tả trong
 // docs/medkey/KMDM-CONTRACT.md.
 // Đăng nhập: riley@ (Owner f-481) · alex@ (Editor f-481, Owner f-472) · sam@ · admin@hospital.org — mật khẩu bất kỳ.
-import { canDeleteNote, folderCapabilities, hasFolderPermission } from '../../shared/kmdm/policy.mjs';
+import { canDeleteNote, folderCapabilities, hasFolderPermission } from '../../shared/kmdm/folder-role-permissions.mjs';
 import { parseRotationRetry } from '../../shared/kmdm/rotation-retry.mjs';
 import { DEFAULT_DEPARTMENTS } from '../utils/constants';
 import { demoNames } from '../utils/demoNames';
@@ -17,9 +17,8 @@ import { deriveSilentBackupPassphrase } from '../crypto/keys/legacy-passphrase';
 import { backupProfile, LEGACY_BACKUP, PASSPHRASE_BACKUP } from '../crypto/keys/backup';
 import { importEncryptionKey } from '../crypto/primitives/rsa-oaep';
 import { importSigningKey, verifyRecord } from '../crypto/primitives/ecdsa';
-import { verifyEnvelopeSet } from '../crypto/documents/envelope';
-import { hashBytes, hashRecord, sha256 } from '../crypto/primitives/sha256';
-import { sha256Hex } from '../services/backend-crypto';
+import { verifyEnvelopeSet } from '../crypto/mock/envelope';
+import { hashBytes, hashRecord, sha256, sha256Hex } from '../crypto/primitives/sha256.js';
 
 const SCHEMA = 8;
 const DEMO_NAMES_VERSION = 1;

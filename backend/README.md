@@ -1,10 +1,12 @@
 # Backend
 
+[Tra mã theo chức năng](../docs/medkey/SOURCE-MAP.md) · [Quan hệ giữa các bảng và ví dụ SQL](../docs/medkey/SOURCE-MAP.md#6-database)
+
 Express 5 + MySQL 8 (`migrations 000–024`). Chạy mọi lệnh dưới đây từ thư mục `backend/`.
 
 ## KMDM trong Express
 
-[Điểm khởi tạo](src/kmdm/index.js) kết nối danh bạ khóa, chính sách, kiểm tra quyền và điều phối đổi khóa. Khi đóng gói, giữ thư mục [shared](../shared/) ngang cấp với `backend/` để nạp [chính sách dùng chung](../shared/kmdm/policy.mjs). Bản này đã chạy với Node.js 24.14.0, hỗ trợ nạp ES module đồng bộ từ CommonJS.
+[Điểm khởi tạo](src/kmdm/index.js) kết nối danh bạ khóa, chính sách, kiểm tra quyền và điều phối đổi khóa. Khi đóng gói, giữ thư mục [shared](../shared/) ngang cấp với `backend/` để nạp [chính sách dùng chung](../shared/kmdm/folder-role-permissions.mjs). Bản này đã chạy với Node.js 24.14.0, hỗ trợ nạp ES module đồng bộ từ CommonJS.
 
 `GET /api/v1/folders` và `GET /api/v1/folders/:id` nhận `?include=capabilities` để trả quyền theo hồ sơ. Xem [báo cáo, ma trận quyền và bằng chứng](../docs/medkey/KMDM.md).
 

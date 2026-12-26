@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server.browser';
 import { api } from '../src/api/endpoints.js';
 import { getAuthEpoch } from '../src/api/client.js';
 import { RejectUpdate } from '../src/components/RotationAction.jsx';
-import { StagedVerificationError } from '../src/crypto/rotation/commit.js';
+import { StagedVerificationError } from '../src/crypto/rotation/staged-verification-error.js';
 import { commitRotationAsOwner, rejectStagedRotation, retryFailedRotation, runRotation } from '../src/services/rotation.js';
 
 export async function checkRejectedRotation({ ok, rotationId, userId, login }) {

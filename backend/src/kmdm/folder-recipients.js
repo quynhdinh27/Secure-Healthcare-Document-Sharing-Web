@@ -1,4 +1,4 @@
-const { roleListSql } = require('./access-policy');
+const { roleListSql } = require('./folder-access');
 const parseJson = (value) => typeof value === 'string' ? JSON.parse(value) : value;
 
 // Use the caller's transaction. Account locks serialize recipient selection with

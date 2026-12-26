@@ -1,4 +1,4 @@
-const { roleListSql } = require('./access-policy');
+const { roleListSql } = require('./folder-access');
 const { effectiveRotationStatusSql } = require('./rotations/mysql-folder-rotation-queue');
 const { rotationAwaitingOwnerSql } = require('./rotations/rotation-progress');
 
@@ -97,9 +97,15 @@ function createSessionCoordinator(pool) {
       if (row.policyVersion === null) return { code: 'POLICY_NOT_FOUND' };
 
       const stored = typeof row.signedPolicy === 'string' ? JSON.parse(row.signedPolicy) : row.signedPolicy;
+      // The Owner signs the key ID along with the change context. Reproduce
+      // the signed fields exactly, including its absence on older policies.
       const signedPolicy = row.policyVersion === 1
         ? { payload: stored.payload, signature: stored.signature }
-        : { context: stored.context, ownerSignature: stored.ownerSignature };
+        : {
+          context: stored.context,
+          ownerSignature: stored.ownerSignature,
+          ...(stored.signingKeyId !== undefined && { signingKeyId: stored.signingKeyId }),
+        };
       const disabledRecipientUserIds = typeof row.disabledRecipientUserIds === 'string'
         ? JSON.parse(row.disabledRecipientUserIds) : row.disabledRecipientUserIds;
       return {

@@ -1,4 +1,4 @@
-const { roleListSql } = require('../access-policy');
+const { roleListSql } = require('../folder-access');
 const { createHash, createPublicKey, randomUUID } = require('node:crypto');
 const { issueKeyChallenge, verifyKeyChallenge } = require('./key-challenges');
 const { isBackupFormat, validateEncryptedBackup, verifyBackupReplacement } = require('./key-backup');

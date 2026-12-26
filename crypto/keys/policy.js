@@ -1,3 +1,4 @@
+// Compatibility signatures. React signs live membership changes in src/crypto/keys/sign-folder-policy.js.
 import { fromBase64url, requiredStrings } from '../encoding.js'
 import { importSigningKey, signRecord, verifyRecord } from '../primitives/ecdsa.js'
 
