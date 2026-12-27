@@ -80,7 +80,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 
 | Lệnh | Mô tả |
 |---|---|
-| `npm --prefix backend test` | **157 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
+| `npm --prefix backend test` | **162 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
 | `npm run test:crypto` | **7 bài test** WebCrypto primitives (`AES-256-GCM`, `RSA-OAEP-3072`, `ECDSA P-256`, `Argon2id`) |
 | `npm run test:e2e` | **184 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
 | `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |

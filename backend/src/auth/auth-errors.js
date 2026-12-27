@@ -31,6 +31,10 @@ function accountDisabled(message = 'Account is disabled.') {
   return new AppError(403, 'ACCOUNT_DISABLED', message);
 }
 
+function tooManyAttempts(message = 'Too many incorrect passwords. Wait 15 minutes and try again.') {
+  return new AppError(429, 'TOO_MANY_ATTEMPTS', message);
+}
+
 function notFound(code, message) {
   return new AppError(404, code, message);
 }
@@ -47,6 +51,7 @@ module.exports = {
   forbidden,
   csrfInvalid,
   accountDisabled,
+  tooManyAttempts,
   notFound,
   conflict,
 };
