@@ -37,16 +37,20 @@ Mục 5.3:
 
 > Amazon S3: Stores the encrypted files and their SHA-256 hashes. Encrypted AES keys are stored in the MySQL database on EC2. Plaintext files are not stored on S3.
 
+Mục 5.2.3 giữ các bảng so sánh và kết luận AES + ElGamal, thêm một câu về sản phẩm:
+
+> In the implementation, RSA-OAEP is used instead of ElGamal because it is supported directly by the Web Crypto API in browsers.
+
 Mục 5.3 cũng được bổ sung sơ đồ, các bước triển khai lên AWS, bảo mật, sao lưu, kết quả kiểm thử và giới hạn hiện tại.
 
-## Điểm còn khác giữa tài liệu cũ và sản phẩm
+## Điểm còn khác giữa Prototype (bản 1) và sản phẩm
 
-Hai điểm này đã được chốt trong tài liệu thiết kế sau đó, nhưng tài liệu cũ chưa được sửa. Nên cập nhật hoặc nêu rõ khi trình bày.
+Hai điểm này đã được chốt trong tài liệu thiết kế sau đó, nhưng Prototype chưa được sửa. Nên cập nhật hoặc nêu rõ khi trình bày.
 
-| Chủ đề | Tài liệu cũ | Sản phẩm | Tài liệu đã chốt |
+| Chủ đề | Prototype (bản 1) | Sản phẩm | Tài liệu đã chốt |
 | --- | --- | --- | --- |
-| Bọc khóa AES | ElGamal, trong Project Proposal mục 5.2.3 và Prototype (bản 1) | RSA-OAEP-3072 với SHA-256 | System Design: "ElGamal is not used in this version." |
-| Phạm vi chia sẻ | Quyền theo từng tài liệu, trong Prototype (bản 1) | Vai trò Owner, Editor, Viewer theo hồ sơ | BRD, BO-02: "folder-level roles" |
+| Bọc khóa AES | ElGamal | RSA-OAEP-3072 với SHA-256 | System Design: "ElGamal is not used in this version." |
+| Phạm vi chia sẻ | Quyền theo từng tài liệu | Vai trò Owner, Editor, Viewer theo hồ sơ | BRD, BO-02: "folder-level roles" |
 
 ## Trả lời ngắn khi được hỏi
 
