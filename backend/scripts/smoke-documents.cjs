@@ -1,11 +1,10 @@
-// End-to-end check of Document Management against the dev MySQL and local storage.
+// End-to-end check of Document Management against the dev MySQL and the configured storage.
 // Requires: docker compose up -d --wait && npm run migrate. Creates its own users.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const fs = require('node:fs/promises');
-const path = require('node:path');
 const { loadConfig, loadDotEnv } = require('../src/config');
 const { createPool } = require('../src/main');
+const { createObjectStorage } = require('../src/storage');
 const {
   addFolderMember, createApiClient, createDevUser, createFolderWithMembers, signPayload, startDevServer,
 } = require('./lib/dev-accounts.cjs');
@@ -18,6 +17,7 @@ async function main() {
   const config = loadConfig();
   if (config.nodeEnv === 'production') throw new Error('smoke:documents is not allowed in production');
   const pool = createPool(config.db);
+  const storage = createObjectStorage(config.storage);
   let server;
   try {
     const suffix = randomUUID().slice(0, 8);
@@ -114,7 +114,7 @@ async function main() {
     await call(`/documents/${v1.documentId}`, owner.userId, 204, { method: 'DELETE' });
     await call(`/documents/${v1.documentId}`, owner.userId, 404);
     for (const { objectKey } of objects) {
-      await assert.rejects(fs.access(path.join(config.storage.dir, ...objectKey.split('/'))), { code: 'ENOENT' });
+      await assert.rejects(storage.get(objectKey), { code: 'ENOENT' });
     }
     const dashboardFinal = await call('/dashboard/summary', owner.userId, 200);
     assert.equal(dashboardFinal.documentCount, dashboardBefore.documentCount);

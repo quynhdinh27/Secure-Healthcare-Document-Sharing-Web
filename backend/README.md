@@ -29,19 +29,21 @@ Chạy `npm run rename:demo-users` để xem trước, sau đó `npm run rename:
 
 - **`AUTH_MODE=session` (mặc định, dùng khi nối với Frontend thật):** Xác thực bằng cookie phiên `HttpOnly`, kiểm tra `X-CSRF-Token` trên các phương thức ghi (`POST`/`PUT`/`PATCH`/`DELETE`), và hỗ trợ xác thực lại mật khẩu ngắn hạn (`/api/v1/auth/reauthenticate`) cho thao tác nhạy cảm.
 - **`AUTH_MODE=dev` (chỉ phục vụ script CLI / `smoke:documents`):** Tin cậy header `X-Dev-User-Id` trên `127.0.0.1`. Tự động bị từ chối nếu `NODE_ENV=production`.
+- **Chống đoán mật khẩu:** Sau 10 lần sai cho cùng tài khoản từ cùng địa chỉ mạng, API trả 429 `TOO_MANY_ATTEMPTS` trong 15 phút. Đăng nhập và xác thực lại được đếm riêng. Người khác trên cùng mạng không bị ảnh hưởng.
 
-Ciphertext được lưu trong `data/objects/` (`STORAGE_DRIVER=local`), đi kèm cơ chế đặt chỗ trước khi ghi và hàng đợi dọn dẹp nền (`Pending_Object_Deletion` + `Folder_Deletion_Retry`).
+Môi trường local lưu ciphertext trong `data/objects/` (`STORAGE_DRIVER=local`). Trên AWS, `STORAGE_DRIVER=s3` lưu ciphertext vào bucket riêng tư `S3_BUCKET` tại `AWS_REGION` bằng IAM role của EC2, không cần access key. Cả hai đi kèm cơ chế đặt chỗ trước khi ghi và hàng đợi dọn dẹp nền (`Pending_Object_Deletion` + `Folder_Deletion_Retry`).
 
 ## Lệnh
 
 | Lệnh | Việc |
 |---|---|
-| `npm test` | Chạy trọn bộ **149 bài test** triển khai local, unit, router, repository, RBAC, thiết bị trạm chung, báo lộ khóa, Admin reset password, rotation và cleanup (không cần MySQL đang mở) |
+| `npm test` | Chạy trọn bộ **162 bài test** triển khai local, unit, router, repository, RBAC, thiết bị trạm chung, báo lộ khóa, Admin reset password, rotation và cleanup (không cần MySQL đang mở) |
 | `npm run migrate` | Chạy các migration chưa chạy (`000`–`024`, ghi vào `schema_migrations`) |
 | `npm run seed:users` | Tạo/cập nhật idempotent 5 khoa phòng và 16 tài khoản bệnh viện mẫu |
 | `npm run seed` | Tạo dữ liệu dev kèm khóa mẫu (chỉ chạy một lần trên DB trống) |
 | `npm run smoke:kmdm` | Cần OpenSSL 3 để tạo và dọn CA thử tạm thời. Kiểm thử chứng chỉ Owner bị thiếu, đã cấp và bị vô hiệu, phiên và phân quyền, từ chối kết quả đổi khóa, tạo lượt mới và dọn bản mã. Lệnh tạo dữ liệu thử, cần `NODE_ENV=test`, database riêng đã migrate có tên kết thúc bằng `_test` và `STORAGE_DIR` riêng. |
 | `npm run smoke:documents` | Kiểm tra upload, giải mã và xoay khóa sau khi thêm hoặc thu hồi thành viên trên MySQL (`AUTH_MODE=dev`) |
+| `node scripts/copy-objects-to-s3.cjs <thư-mục>` | Đối chiếu tệp mã hóa giữa thư mục local, MySQL và bucket S3 đang cấu hình. Thêm `--apply` để chép tệp còn thiếu lên S3. Không xóa tệp local. |
 | `npm run dev:complete-rotations -- <folderId>` | **Chỉ dev.** Hoàn tất rotation job cũ của folder trống |
 
 ## Cấp chứng chỉ ký cho tài khoản demo

@@ -3,19 +3,21 @@ const { once } = require('node:events');
 const { loadConfig } = require('../../backend/src/config');
 const { createDeploymentReadiness } = require('../../backend/src/deployment-readiness');
 const { buildApp, createPool } = require('../../backend/src/main');
+const { createObjectStorage } = require('../../backend/src/storage');
 
 async function start() {
   const config = loadConfig();
   const origin = new URL(process.env.PUBLIC_ORIGIN);
   if (origin.protocol !== 'https:' || origin.origin !== process.env.PUBLIC_ORIGIN ||
       config.nodeEnv !== 'production' || config.authMode !== 'session' || !config.cookieSecure ||
-      !config.signingCaPath || !process.env.STORAGE_DIR || process.env.MEDKEY_LOCAL_RELEASE) {
-    throw new Error('Expected an HTTPS origin, production session, storage and signing CA');
+      !config.signingCaPath || config.storage.driver !== 's3' || process.env.MEDKEY_LOCAL_RELEASE) {
+    throw new Error('Expected an HTTPS origin, production session, S3 storage and signing CA');
   }
   const pool = createPool(config.db);
-  const check = createDeploymentReadiness({pool, storageDir: config.storage.dir});
+  const objectStorage = createObjectStorage(config.storage);
+  const check = createDeploymentReadiness({pool, objectStorage});
   await check();
-  const api = buildApp({config, pool});
+  const api = buildApp({config, pool, objectStorage});
   api.set('trust proxy', 'loopback');
   api.disable('x-powered-by');
   const server = require('node:http').createServer(async (req, res) => {

@@ -1,6 +1,18 @@
 # Vận hành MedKey trên AWS Mumbai
 
-Đây là môi trường demo cho dữ liệu giả lập. Trình duyệt kết nối HTTPS với Nginx trên Elastic IP. Nginx phục vụ React và chuyển tiếp `/api`, `/health` tới Node.js trên `127.0.0.1:3000`. API dùng socket MySQL trên cùng máy. MySQL và tệp mã hóa ở `/var/lib/medkey/objects` cùng nằm trên ổ gốc EBS mã hóa. Nếu EC2 gặp sự cố, toàn bộ demo có thể gián đoạn.
+Đây là môi trường demo cho dữ liệu giả lập. Trình duyệt kết nối HTTPS với Nginx trên Elastic IP. Nginx phục vụ React và chuyển tiếp `/api`, `/health` tới Node.js trên `127.0.0.1:3000`. API dùng socket MySQL trên cùng máy. MySQL nằm trên ổ gốc EBS mã hóa. Tệp đã mã hóa từ trình duyệt nằm trong bucket S3 riêng tư. Nếu EC2 gặp sự cố, demo có thể gián đoạn nhưng tệp trên S3 vẫn còn.
+
+## Lưu trữ theo proposal
+
+| Yêu cầu | Cách thực hiện |
+| --- | --- |
+| S3 lưu ciphertext, MySQL trên EC2 lưu metadata và khóa đã bọc | Trình duyệt mã hóa bằng AES-256-GCM trước khi gửi. API ghi ciphertext vào bucket `documents`. `DEK_Envelope` và metadata ở MySQL. |
+| Bucket riêng tư, truy cập qua backend | Chặn mọi truy cập public. Chỉ API đọc và ghi tệp, sau khi kiểm tra phiên đăng nhập và quyền trong hồ sơ. Trình duyệt không gọi thẳng S3. |
+| Không phụ thuộc AWS KMS | Khóa do ứng dụng quản lý. S3 chỉ mã hóa thêm ở lớp lưu trữ bằng SSE-S3 (AES256). |
+| Kiểm tra toàn vẹn bằng SHA-256 | API gửi SHA-256 kèm tệp. S3 từ chối nếu nội dung khác và giữ mã băm cùng tệp. |
+| Tải lại tài liệu và khôi phục database | Tệp đã xóa còn khôi phục được 7 ngày. Bản sao lưu MySQL hằng đêm được gửi lên bucket `backups` và giữ 30 ngày. |
+
+[document-storage.tf](document-storage.tf) quản lý hai bucket và quyền của EC2. EC2 dùng thông tin xác thực tạm thời từ IAM role nên không lưu access key. Role này đọc, ghi và xóa được tệp trong `documents`, nhưng không xóa được phiên bản cũ. Với `backups`, role chỉ thêm được bản mới, không đọc hay xóa được.
 
 ## Kiểm tra môi trường đang chạy
 
@@ -41,9 +53,16 @@ Chủ tài khoản theo dõi số dư và hạn credit trong Billing. Cấu hìn
 ## Phạm vi Terraform và trạng thái dùng chung
 
 - [main.tf](main.tf) quản lý EC2, ổ gốc, SSH public key, security group, Elastic IP, liên kết IP và [trạng thái nguồn](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ec2_instance_state). Subnet có sẵn được đọc qua data source. Cổng 80 phục vụ ACME và chuyển hướng sang HTTPS. Cổng 443 mở cho demo. SSH giới hạn một IPv4 `/32`.
-- [state-storage.tf](state-storage.tf) quản lý bucket S3 riêng, bật versioning, mã hóa AES256 và chặn public. [backend.tf](backend.tf) dùng khóa ghi S3 với state `medkey/mumbai/terraform.tfstate`. Bucket chỉ chứa Terraform state và khóa. Sao lưu database và tài liệu theo hướng dẫn bên dưới.
+- [state-storage.tf](state-storage.tf) quản lý bucket S3 riêng, bật versioning, mã hóa AES256 và chặn public. [backend.tf](backend.tf) dùng khóa ghi S3 với state `medkey/mumbai/terraform.tfstate`. Bucket này chỉ chứa Terraform state và khóa.
 - Khi chuyển máy, nhận riêng hai tệp `infra/aws/terraform.tfvars` và `infra/aws/medkey.backend.hcl` từ người quản lý. Tệp đầu chứa `project_account_id`, `subnet_id`, `ami_id`, `ssh_public_key`, `ssh_cidr` và `power_state`. Tệp sau chỉ định `bucket = "medkey-tfstate-<project-account-id>-ap-south-1"`. Giữ nguyên backend đang dùng. Bộ lệnh trên giả định bucket đã được tạo và state đã được chuyển lên S3.
 - Nếu mạng của người vận hành thay đổi, cập nhật `ssh_cidr` sang địa chỉ công cộng mới kèm `/32`, xem plan và chỉ áp dụng thay đổi rule SSH dự kiến. Thay `ssh_public_key` trong tfvars không đổi `authorized_keys` trên máy hiện có. Giữ khóa SSH riêng, khóa riêng CA, mật khẩu, tệp plan và state ngoài Git.
+
+## Tự phục hồi, cập nhật và giới hạn truy cập
+
+- **Máy treo.** [monitoring.tf](monitoring.tf) khởi động lại EC2 khi kiểm tra hệ điều hành lỗi 3 phút liên tiếp. Máy đang dừng không bị bật lại.
+- **Bản vá bảo mật.** Ubuntu tự cài hằng ngày. Khi bản vá cần khởi động lại, máy tự làm lúc 02:30 giờ Việt Nam theo [cấu hình này](../../deploy/aws/apt-auto-reboot.conf). Trang web ngắt khoảng một phút.
+- **Chi phí.** Budget `medkey-monthly` hiện chi phí trước credit so với mức 25 USD/tháng trong Billing. Chưa có email nhận cảnh báo. Thêm người nhận bằng khối `notification` trong [monitoring.tf](monitoring.tf).
+- **Dùng chung wifi.** Nginx giới hạn theo địa chỉ IP công cộng, nên cả lớp dùng chung một mức. Mức trong [nginx.conf.in](../../deploy/aws/nginx.conf.in) đã thử với 40 người đăng nhập và mở tài liệu trong 10 giây. Việc đoán mật khẩu được chặn riêng theo từng tài khoản trong API.
 
 ## Sao lưu và cập nhật ứng dụng
 
@@ -58,7 +77,7 @@ ssh_opts=(-i "$ops/sshkey" -o IdentitiesOnly=yes -o "UserKnownHostsFile=$ops/kno
 ssh "${ssh_opts[@]}" "ubuntu@$ip" 'systemctl is-active nginx mysql medkey medkey-tls.timer'
 ```
 
-[Sao lưu](../../deploy/aws/backup.sh) tạm dừng API khi lấy bản SQL và tệp mã hóa đồng bộ, sau đó bật lại nếu trước đó API đang chạy. Thực hiện vào lúc không có người dùng đang thao tác.
+[Sao lưu](../../deploy/aws/backup.sh) lấy bản SQL nhất quán trong khi API vẫn chạy. Lệnh dưới đây lưu thêm một bản tệp mã hóa từ S3 về máy vận hành.
 
 ```bash
 (
@@ -68,15 +87,22 @@ ssh "${ssh_opts[@]}" "ubuntu@$ip" 'systemctl is-active nginx mysql medkey medkey
   ssh -T "${ssh_opts[@]}" "ubuntu@$ip" 'sudo -n bash -s' < deploy/aws/backup.sh |
     tar -xf - -C "$dest"
   (cd "$dest" && sha256sum -c SHA256SUMS)
+  aws s3 sync --only-show-errors "s3://$(terraform -chdir=infra/aws output -raw documents_bucket)" "$dest/objects"
   echo "$dest"
 )
 ```
 
-EC2 cũng tự sao lưu lúc 02:00 giờ Việt Nam qua `medkey-backup.timer`, giữ 7 bản mới nhất ở `/var/backups/medkey`. API dừng vài giây trong lúc sao lưu. Các bản này nằm cùng ổ đĩa với dữ liệu gốc nên vẫn cần định kỳ lấy bản sao về máy bằng lệnh trên. Xem lần chạy gần nhất bằng `sudo journalctl -u medkey-backup -n 20`.
+EC2 cũng tự sao lưu MySQL lúc 02:00 giờ Việt Nam qua `medkey-backup.timer`. Bảy bản mới nhất nằm ở `/var/backups/medkey` và mỗi bản được [gửi lên S3](../../deploy/aws/upload-backup.cjs). Xem lần chạy gần nhất bằng `sudo journalctl -u medkey-backup -n 20`. S3 và EC2 cùng một tài khoản AWS, nên vẫn cần định kỳ lấy bản sao về máy bằng lệnh trên.
 
-Giữ bản sao ngoài EC2 và bảo vệ tệp SQL như dữ liệu riêng tư. Khi kiểm tra phục hồi, dùng MySQL 8 riêng với schema trống. Kiểm tra `SHA256SUMS` trước khi nạp `database.sql.gz` và giải nén `objects.tar.gz` vào thư mục riêng. Đối chiếu `schema_migrations`, `Folder_Membership` và khả năng giải mã tệp mẫu. Bản sao không chứa mật khẩu hệ điều hành, `api.env`, khóa riêng CA hay cụm từ khôi phục.
+Bảo vệ tệp SQL như dữ liệu riêng tư. Khi kiểm tra phục hồi, dùng MySQL 8 riêng với schema trống. Kiểm tra `SHA256SUMS` rồi nạp `database.sql.gz`. Trỏ các biến `DB_*` tới MySQL này, đặt `STORAGE_DRIVER=s3`, `S3_BUCKET` và `AWS_REGION`, rồi chạy lệnh sau để đối chiếu kích thước và SHA-256 của từng tệp với S3. Kết quả đạt khi `failed` và `toCopy` đều bằng 0. Thư mục đầu vào có thể là `$dest/objects`.
 
-[Bản build](../../deploy/aws/build.sh) lấy toàn bộ mã từ commit đã chọn bằng `git archive`. Commit phải có thư mục `deploy/aws` và biến `DB_SOCKET` trong [cấu hình backend](../../backend/src/config.js). Để thử thay đổi chưa commit, thay revision bằng `WORKTREE`, mã phát hành khi đó là mã tree của Git. Dùng Node.js 24, npm, Bash và tar trên Linux x86_64.
+```bash
+node backend/scripts/copy-objects-to-s3.cjs "$dest/objects"
+```
+
+Nếu tệp trên S3 bị mất, thêm `--apply` để chép lại từ thư mục đó. Bản sao không chứa mật khẩu hệ điều hành, `api.env`, khóa riêng CA hay cụm từ khôi phục.
+
+[Bản build](../../deploy/aws/build.sh) lấy toàn bộ mã từ commit đã chọn bằng `git archive`. Commit phải có thư mục `deploy/aws` và hỗ trợ `S3_BUCKET` trong [cấu hình backend](../../backend/src/config.js). Để thử thay đổi chưa commit, thay revision bằng `WORKTREE`, mã phát hành khi đó là mã tree của Git. Dùng Node.js 24, npm, Bash và tar trên Linux x86_64.
 
 ```bash
 rev=$(git rev-parse --verify 'HEAD^{commit}')
@@ -111,5 +137,5 @@ bash deploy/aws/issue-certificate.sh "$ops" "$ip" <email-tài-khoản>
 ## Khi cần xử lý sự cố
 
 - **HTTPS sau khi dừng máy lâu**. [Chứng chỉ IP ngắn hạn](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/) được kiểm tra hai lần mỗi ngày và sau khởi động. Nếu hết hạn, giữ cổng 80 hoạt động và chạy `sudo systemctl start medkey-tls.service` trên EC2. Xem `sudo journalctl -u medkey-tls.service -n 40`. Không bỏ kiểm tra TLS ở trình duyệt.
-- **API trả 503**. Chạy `sudo journalctl -u medkey -n 40`, `sudo systemctl status mysql` và `df -h /` trên EC2. `/health/ready` kiểm tra MySQL, migration và quyền ghi vào thư mục objects. Chứng chỉ ký của từng người dùng được kiểm tra riêng khi thay đổi thành viên.
-- **Cài lại máy**. Terraform quản lý hạ tầng. [bootstrap.sh](../../deploy/aws/bootstrap.sh) chỉ dành cho Ubuntu 24.04 x86_64 mới đã nhận IP và mở cổng 80, chạy với quyền root cùng tham số IP. Script tạo 2 GB swap, cài Node, MySQL, Nginx và Certbot, bao gồm bước chấp nhận điều khoản Let's Encrypt. Cần cài chứng chỉ CA công khai tại `/etc/medkey/signing-ca.pem` và tạo thư mục `/opt/medkey/releases` trước khi cài ứng dụng. Giữ khóa riêng của CA ở máy cấp. Khôi phục dữ liệu hoặc cấp tài khoản và [chứng chỉ ký](../../backend/README.md#cấp-chứng-chỉ-ký-cho-tài-khoản-demo) riêng cho môi trường mới.
+- **API trả 503**. Chạy `sudo journalctl -u medkey -n 40`, `sudo systemctl status mysql` và `df -h /` trên EC2. `/health/ready` kiểm tra MySQL, migration và kết nối tới bucket `documents`. Nếu lỗi liên quan tới S3, kiểm tra IAM role gắn với EC2. Chứng chỉ ký của từng người dùng được kiểm tra riêng khi thay đổi thành viên.
+- **Cài lại máy**. Terraform quản lý hạ tầng. [bootstrap.sh](../../deploy/aws/bootstrap.sh) chỉ dành cho Ubuntu 24.04 x86_64 mới đã nhận IP và mở cổng 80, chạy với quyền root cùng tham số IP. Script tạo 2 GB swap, cài Node, MySQL, Nginx và Certbot, bao gồm bước chấp nhận điều khoản Let's Encrypt. Cần cài chứng chỉ CA công khai tại `/etc/medkey/signing-ca.pem` và tạo thư mục `/opt/medkey/releases` trước khi cài ứng dụng. Lần cài đầu, truyền thêm hai tên bucket từ `terraform output` cho `install.sh`. Giữ khóa riêng của CA ở máy cấp. Khôi phục dữ liệu hoặc cấp tài khoản và [chứng chỉ ký](../../backend/README.md#cấp-chứng-chỉ-ký-cho-tài-khoản-demo) riêng cho môi trường mới.

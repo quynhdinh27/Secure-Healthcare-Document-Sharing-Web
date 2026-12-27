@@ -60,6 +60,7 @@ resource "aws_instance" "medkey" {
   subnet_id              = data.aws_subnet.selected.id
   key_name               = aws_key_pair.operator.key_name
   vpc_security_group_ids = [aws_security_group.web.id]
+  iam_instance_profile   = aws_iam_instance_profile.host.name
   # Blocks termination from the Console or CLI. The disk also outlives the instance.
   disable_api_termination = true
   metadata_options {

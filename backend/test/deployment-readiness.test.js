@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { createDeploymentReadiness } = require('../src/deployment-readiness');
+const { createLocalObjectStorage } = require('../src/storage/local-object-storage');
 
 const initial = '000_create_user.sql';
 const clinical = '024_create_clinical_features.sql';
@@ -25,7 +26,9 @@ async function fixture(t) {
       return [Array.from(applied, (filename) => ({ filename }))];
     },
   };
-  const check = createDeploymentReadiness({ pool, storageDir, migrationsDir });
+  const check = createDeploymentReadiness({
+    pool, objectStorage: createLocalObjectStorage({ rootDir: storageDir }), migrationsDir,
+  });
   return { storageDir, migrationsDir, pool, applied, check };
 }
 

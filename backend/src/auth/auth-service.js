@@ -1,8 +1,10 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
+const { createAttemptLimiter } = require('./attempt-limiter');
 const { DUMMY_PASSWORD_HASH, verifyPassword } = require('./password');
 const {
   accountDisabled,
   invalidCredentials,
+  tooManyAttempts,
   unauthenticated,
 } = require('./auth-errors');
 
@@ -35,6 +37,7 @@ function createAuthService({
   sessionTtlMs = 8 * 60 * 60 * 1000,
   reauthTtlMs = 5 * 60 * 1000,
   lastSeenThrottleMs = 60_000,
+  attemptLimiter = createAttemptLimiter(),
 }) {
   return {
     sessionTtlMs,
@@ -60,10 +63,25 @@ function createAuthService({
       const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
       const clippedUa = userAgent == null ? null : String(userAgent).slice(0, 255);
 
+      const attemptKey = `login|${clippedIp}|${normalizedEmail}`;
+
       const user = await userRepository.findByEmailWithAuth(normalizedEmail);
+      if (attemptLimiter.isBlocked(attemptKey)) {
+        await auditService.record({
+          actorId: user?.userId ?? null,
+          actionType: 'AUTH_LOGIN',
+          targetType: 'USER',
+          targetId: user?.userId ?? normalizedEmail,
+          result: 'FAILURE',
+          details: { reason: 'TOO_MANY_ATTEMPTS' },
+          ipAddress: clippedIp,
+        });
+        throw tooManyAttempts();
+      }
       const passwordValid = await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
 
       async function rejectCredentials() {
+        attemptLimiter.recordFailure(attemptKey);
         await auditService.record({
           actorId: user?.userId ?? null,
           actionType: 'AUTH_LOGIN',
@@ -76,6 +94,7 @@ function createAuthService({
         throw invalidCredentials();
       }
       if (!user || !user.passwordHash || !passwordValid) return rejectCredentials();
+      attemptLimiter.clear(attemptKey);
 
       if (user.accountStatus !== 'ACTIVE') {
         await auditService.record({
@@ -191,21 +210,25 @@ function createAuthService({
 
     async reauthenticate({ userId, sessionId, password, ipAddress = null }) {
       const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
+      const attemptKey = `reauth|${clippedIp}|${userId}`;
       const user = await userRepository.findByIdWithAuth(userId);
-      const passwordValid = await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+      const blocked = attemptLimiter.isBlocked(attemptKey);
+      const passwordValid = !blocked && await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
 
       if (!user || user.accountStatus !== 'ACTIVE' || !user.passwordHash || !passwordValid) {
+        if (!blocked) attemptLimiter.recordFailure(attemptKey);
         await auditService.record({
           actorId: userId,
           actionType: 'AUTH_REAUTHENTICATE',
           targetType: 'USER_SESSION',
           targetId: sessionId,
           result: 'FAILURE',
-          details: { reason: 'INVALID_CREDENTIALS' },
+          details: { reason: blocked ? 'TOO_MANY_ATTEMPTS' : 'INVALID_CREDENTIALS' },
           ipAddress: clippedIp,
         });
-        throw invalidCredentials();
+        throw blocked ? tooManyAttempts() : invalidCredentials();
       }
+      attemptLimiter.clear(attemptKey);
 
       const updated = await sessionRepository.updateReauthenticatedAt(sessionId);
       if (!updated?.reauthenticatedAt) {

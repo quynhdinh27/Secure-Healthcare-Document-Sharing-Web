@@ -5,6 +5,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { loadConfig } = require('./config');
 const { buildApp, createPool } = require('./main');
+const { createObjectStorage } = require('./storage');
 const { createDeploymentReadiness } = require('./deployment-readiness');
 
 const host = '127.0.0.1';
@@ -74,9 +75,10 @@ async function main() {
   const dist = path.resolve(__dirname, '../../dist');
   await fs.access(path.join(dist, 'index.html'));
   const pool = createPool(config.db);
-  const checkReady = createDeploymentReadiness({ pool, storageDir: config.storage.dir });
+  const objectStorage = createObjectStorage(config.storage);
+  const checkReady = createDeploymentReadiness({ pool, objectStorage });
   await checkReady();
-  const api = buildApp({ config, pool });
+  const api = buildApp({ config, pool, objectStorage });
   const server = createReleaseApp({ api, dist, checkReady }).listen(port, host);
   await once(server, 'listening');
   console.log(`MedKey ready on ${origin}`);

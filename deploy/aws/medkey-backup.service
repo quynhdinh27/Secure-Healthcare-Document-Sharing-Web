@@ -1,7 +1,9 @@
 [Unit]
-Description=Back up MedKey database and encrypted files on this host
-After=mysql.service medkey.service
+Description=Back up the MedKey database to this host and S3
+After=mysql.service network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=/etc/medkey/api.env
 ExecStart=/bin/bash /opt/medkey/current/deploy/aws/nightly-backup.sh
