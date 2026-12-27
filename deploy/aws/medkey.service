@@ -1,0 +1,40 @@
+[Unit]
+Description=MedKey demo API
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+User=medkey
+Group=medkey
+WorkingDirectory=/opt/medkey/current
+EnvironmentFile=/etc/medkey/api.env
+ExecStart=/usr/local/bin/node deploy/aws/server.cjs
+Restart=always
+RestartSec=5
+TimeoutStopSec=40
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/medkey/objects
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

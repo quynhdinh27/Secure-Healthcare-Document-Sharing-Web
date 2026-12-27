@@ -51,6 +51,7 @@ function loadConfig(env = process.env) {
     reauthTtlMs: readInteger(env, 'REAUTH_TTL_MS', 5 * 60 * 1000, 1_000, 60 * 60 * 1000),
     cookieSecure: readBoolean(env, 'COOKIE_SECURE', true),
     db: Object.freeze({
+      ...(env.DB_SOCKET ? { socketPath: env.DB_SOCKET } : {}),
       host: env.DB_HOST || '127.0.0.1',
       port: readInteger(env, 'DB_PORT', 3306, 1, 65535),
       user: env.DB_USER || 'medshare',
