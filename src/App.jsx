@@ -1,7 +1,9 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { RequireAuth, useAuth } from './auth/AuthContext';
 import Layout from './components/Layout';
 import { Loading } from './components/ui';
+import { pageTitle } from './utils/pageTitle';
 import Login from './pages/Login';
 import MedKeyLanding from './pages/MedKeyLanding';
 import Dashboard from './pages/Dashboard';
@@ -40,6 +42,9 @@ function FallbackRedirect() {
 }
 
 export default function App() {
+  const { pathname } = useLocation();
+  useEffect(() => { document.title = pageTitle(pathname); }, [pathname]);
+
   return (
     <Routes>
       <Route path="/" element={<MedKeyLanding />} />

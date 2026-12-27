@@ -35,7 +35,7 @@ export default function DocumentRecovery({ userId, overview, reload }) {
           <div className="inline-status">
             <Icon name="key" size={17} />
             <h2 id="recovery-title">Document access</h2>
-            <Badge tone={ready ? 'ok' : 'warn'}>{ready ? 'Unlocked in this tab' : 'Setup needed'}</Badge>
+            <Badge tone={ready ? 'ok' : 'warn'}>{ready ? 'Unlocked in this tab' : active.length ? 'Locked in this tab' : 'Setup needed'}</Badge>
           </div>
           <p className="muted-note">
             {!active.length ? 'Choose a recovery passphrase to set up document access.'

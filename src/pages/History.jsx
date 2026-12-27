@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/endpoints';
-import { nEvent } from '../api/normalize';
+import { describeDetails, nEvent } from '../api/normalize';
 import { Button, Empty, ErrorState, LoadOlderEvents, Loading, PageHeader, SearchInput } from '../components/ui';
 import { Icon } from '../components/Icons';
 import { fmtDate } from '../utils/format';
@@ -182,7 +182,7 @@ export default function History() {
                 <ul className="ledger-list">
                   {group.rows.map((r) => {
                     const vis = eventVisual(r.type);
-                    const cleanDetail = r.detail && !/^(policyVersion|generation)/i.test(r.detail) ? r.detail : '';
+                    const cleanDetail = r.detailsObj ? describeDetails(r.detailsObj, { staff: true }) : r.detail;
                     const folderContext = r.folderName && r.item !== r.folderName ? r.folderName : '';
                     return (
                       <li key={r.id} className="ledger-row">

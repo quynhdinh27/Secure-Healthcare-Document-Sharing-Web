@@ -461,7 +461,7 @@
   font-size: clamp(18px, 1.55vw, 22px);
   letter-spacing: -0.035em;
 }
-.btn.primary:not([aria-disabled]) {
+.btn.primary:not([aria-disabled], :disabled) {
   background: linear-gradient(#236ddc, #1256bc);
   border-color: #1057bd;
   box-shadow:
@@ -483,7 +483,7 @@
   padding-block: 14px;
 }
 .mk-main .tbl td.wrap {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .mk-main .tbl .tbl-link {
   color: var(--ink);
@@ -713,6 +713,9 @@
     0 5px 12px #132b5103;
   padding: 0 3.5% 12px;
   --inset: -3.76%;
+}
+.mk-sheet .page-error {
+  padding-block: 26px 14px;
 }
 .mk-case {
   background: linear-gradient(120deg, #e9f2ff, #f6faff);

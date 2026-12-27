@@ -50,7 +50,7 @@ export default function AccountDetails() {
   }
 
   return (
-    <Async state={st}>
+    <Async state={st} page={{ what: 'account', backTo: '/admin/accounts', backLabel: 'Accounts' }}>
       {(u) => {
         const active = u.status === 'ACTIVE';
         return (

@@ -168,7 +168,7 @@ function FolderContent({ folderId, initialTab, tick, setTick }) {
   }
 
   return (
-    <Async state={folder}>
+    <Async state={folder} page={{ what: 'folder', backTo: '/folders', backLabel: 'Treatment folders' }}>
       {(f) => {
         const uploadPath = `/folders/${f.id}/upload`;
         const resolvedOwner = f.ownerName

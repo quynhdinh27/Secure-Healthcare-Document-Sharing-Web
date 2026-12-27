@@ -25,6 +25,7 @@ import { checkDemoNamesMigration } from './demo-names.mjs';
 import { demoNames } from '../src/utils/demoNames.js';
 import { checkSessionKeys } from './session-keys.mjs';
 import { checkPasswordRecovery } from './password-recovery.mjs';
+import { checkReadableText } from './readable-text.mjs';
 const { openVersion } = D;
 
 let n = 0; const ok = (c, m) => { if (!c) { console.error('FAIL:', m); process.exit(1); } console.log(`ok ${String(++n).padStart(2)}  ${m}`); };
@@ -433,7 +434,7 @@ ok(nUser(await login(newAdmin.email)).isAdmin && (await api.listAdminUsersPage()
     && !restrictedHtml.includes('title="'),
     'RestrictedButton renders lock-free muted button with aria-disabled and single custom tooltip');
 
-  const { StaticRouter } = await import('react-router-dom/server');
+  const { StaticRouter } = await import('react-router-dom');
   const { AuthProvider } = await import('../src/auth/AuthContext.jsx');
   const { default: Login } = await import('../src/pages/Login.jsx');
   const { unauthenticatedLoginRedirect } = await import('../src/auth/AuthContext.jsx');
@@ -907,4 +908,5 @@ ok(nUser(await login(newAdmin.email)).isAdmin && (await api.listAdminUsersPage()
 }
 
 await checkSessionKeys({ login, ok });
+checkReadableText({ ok });
 console.log('\nALL PASSED');

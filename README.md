@@ -4,6 +4,8 @@
 
 **MedKey trên máy cá nhân.** Chạy `npm run deploy:local` từ thư mục gốc trên Linux để mở bản build tại [127.0.0.1:4180](http://127.0.0.1:4180). Bản này dùng API thật và MySQL riêng với dữ liệu mẫu. Xem [tài khoản, cách sao lưu và kết quả kiểm thử triển khai](docs/medkey/DEPLOY.md).
 
+**MedKey trên AWS.** Xem [hướng dẫn vận hành bằng Terraform](infra/aws/README.md) để lấy URL, kiểm tra dịch vụ, bật hoặc tắt EC2 và sao lưu dữ liệu demo trên AWS Mumbai.
+
 **MedKey · KMDM.** Mở [báo cáo kỹ thuật và ảnh kiểm thử](docs/medkey/KMDM.md) để đối chiếu quyền Owner, Editor, Viewer và cách khôi phục khóa. Xem [module trong Express](backend/src/kmdm/index.js) và [bảng quyền chung cho backend, giao diện và mock](shared/kmdm/folder-role-permissions.mjs). Khi đóng gói máy chủ, giữ `shared/` cùng cấp với `backend/`. Đã thử với Node.js 24.14.0.
 
 Ứng dụng chia sẻ hồ sơ bệnh án điện tử mã hóa đầu-cuối phía trình duyệt (**Client-Side End-to-End Encrypted Clinical Document Sharing**) được thiết kế như **phân hệ trao đổi hồ sơ lâm sàng bảo mật gắn trong hệ thống quản lý bệnh viện tổng thể (`MedCore HIS`)** dành cho đội ngũ y bác sĩ và quản trị viên bệnh viện.
@@ -80,7 +82,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 |---|---|
 | `npm --prefix backend test` | **149 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
 | `npm run test:crypto` | **7 bài test** WebCrypto primitives (`AES-256-GCM`, `RSA-OAEP-3072`, `ECDSA P-256`, `Argon2id`) |
-| `npm run test:e2e` | **180 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
+| `npm run test:e2e` | **184 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
 | `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |
 | `npm test` | Chạy liên tiếp `test:crypto` + `test:e2e` + `test:integration` |
 | `npm run evidence:check` | Đối chiếu các API và số dòng của từng hàm trong bảng tra với mã hiện tại. Dùng `npm run evidence` để tạo lại sau khi cập nhật. |

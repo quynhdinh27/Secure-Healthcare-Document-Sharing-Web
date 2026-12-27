@@ -23,6 +23,7 @@ const primaryCallers = {
   listRotations: 'src/services/rotation.js',
   getDashboardSummary: 'src/pages/Dashboard.jsx',
   listAdminUsers: 'src/pages/admin/Accounts.jsx',
+  getAdminAnalytics: 'src/pages/admin/AdminOverview.jsx',
 };
 // For these operations the first match is a mock call or an unused default.
 // Pin the live request by its arguments, never by a hard-coded line number.

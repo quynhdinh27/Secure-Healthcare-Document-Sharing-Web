@@ -18,15 +18,15 @@
     "test": "npm run test:crypto && npm run test:e2e && npm run test:integration"
   },
   "dependencies": {
+    "hash-wasm": "^4.12.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0",
-    "hash-wasm": "^4.12.0"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^5.4.11",
+    "@vitejs/plugin-react": "^6.4.0",
+    "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.0.0",
-    "esbuild": "^0.21.5"
+    "vite": "^8.4.6"
   }
 }

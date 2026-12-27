@@ -210,9 +210,30 @@ export function ErrorState({ error, onRetry }) {
   );
 }
 
-export function Async({ state, children }) {
+function PageError({ error, onRetry, what, backTo, backLabel }) {
+  const unavailable = [400, 403, 404].includes(error?.status);
+  return (
+    <div className="page-error">
+      <nav className="breadcrumbs" aria-label="Breadcrumb">
+        <Link to={backTo}><Icon name="arrow-left" size={15} /> {backLabel}</Link>
+      </nav>
+      <PageHeader title={`${what[0].toUpperCase()}${what.slice(1)} unavailable`} />
+      <ErrorState
+        error={unavailable ? { message: `You do not have access to this ${what}, or it no longer exists.` } : error}
+        onRetry={unavailable ? undefined : onRetry}
+      />
+    </div>
+  );
+}
+
+/** Pass `page` when this state decides the whole page, so a failure still has a heading and a way back. */
+export function Async({ state, page, children }) {
   if (state.loading && !state.data) return <Loading />;
-  if (state.error) return <ErrorState error={state.error} onRetry={state.reload} />;
+  if (state.error) {
+    return page
+      ? <PageError {...page} error={state.error} onRetry={state.reload} />
+      : <ErrorState error={state.error} onRetry={state.reload} />;
+  }
   return children(state.data);
 }
 

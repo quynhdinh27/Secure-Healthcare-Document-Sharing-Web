@@ -175,7 +175,10 @@ export default function AdminAuditLog() {
                   width: '26%',
                   wrap: true,
                   render: (r) => (
-                    <strong>{r.label}</strong>
+                    <>
+                      <strong>{r.label}</strong>
+                      <span className="tbl-subline tbl-mobile-only"><StatusBadge status={r.result || 'NOT_RECORDED'} /></span>
+                    </>
                   ),
                 },
                 {
@@ -201,6 +204,7 @@ export default function AdminAuditLog() {
                   key: 'result',
                   label: 'Result',
                   width: '12%',
+                  secondary: true,
                   render: (r) => <StatusBadge status={r.result || 'NOT_RECORDED'} />,
                 },
               ]}

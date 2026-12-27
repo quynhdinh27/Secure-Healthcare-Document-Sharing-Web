@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up MedKey database and encrypted files on this host
+After=mysql.service medkey.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/medkey/current/deploy/aws/nightly-backup.sh
