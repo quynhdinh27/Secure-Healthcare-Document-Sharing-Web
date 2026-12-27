@@ -2,6 +2,8 @@
 
 Mở [bảng tra mã nguồn](SOURCE-MAP.md) để tìm từng hàm từ giao diện đến MySQL, kèm sơ đồ và câu SQL dùng khi demo.
 
+Xem [điểm khác giữa proposal và sản phẩm](PROPOSAL-CHANGES.md), gồm quyết định lưu khóa AES đã mã hóa trong MySQL.
+
 Ngày 12–14/12/2026 · Bản React hiện tại, Express chạy với `AUTH_MODE=session`, MySQL 8.0.46 riêng cho kiểm thử, migrations 000–024. Tất cả tên, mã hồ sơ và tệp dùng trong bài thử đều là dữ liệu mẫu. Nhóm có thể dùng các bước bên dưới để trình bày trên môi trường thử của mình.
 
 ## Tình trạng KMDM
