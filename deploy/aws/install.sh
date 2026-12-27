@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run as root on the demo EC2 after installing Node 24, MySQL 8 and TLS.
+# The first install also needs the two bucket names from terraform output.
 set -euo pipefail
 umask 077
 ip=${1:?public IPv4}
@@ -11,9 +12,10 @@ test -s /etc/medkey/signing-ca.pem
 test -s "/etc/letsencrypt/live/$ip/fullchain.pem"
 id medkey &>/dev/null || useradd --system --home /var/lib/medkey --shell /usr/sbin/nologin medkey
 install -d -m 0750 -o root -g medkey /etc/medkey /var/lib/medkey
-install -d -m 0700 -o medkey -g medkey /var/lib/medkey/objects
 chmod 644 /etc/medkey/signing-ca.pem
 if [[ ! -e /etc/medkey/api.env ]]; then
+  documents=${3:?documents bucket}
+  backups=${4:?backups bucket}
   password=$(openssl rand -hex 32)
   mysql <<SQL
 CREATE DATABASE medkey CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
@@ -32,12 +34,17 @@ DB_PORT=3306
 DB_USER=medkey
 DB_PASSWORD=$password
 DB_NAME=medkey
-STORAGE_DRIVER=local
-STORAGE_DIR=/var/lib/medkey/objects
+STORAGE_DRIVER=s3
+S3_BUCKET=$documents
+BACKUP_BUCKET=$backups
+AWS_REGION=ap-south-1
 KMDM_CA_CERT_PATH=/etc/medkey/signing-ca.pem
 EOF
 fi
 grep -Fxq "PUBLIC_ORIGIN=https://$ip" /etc/medkey/api.env
+for setting in STORAGE_DRIVER=s3 S3_BUCKET=. BACKUP_BUCKET=. AWS_REGION=.; do
+  grep -q "^$setting" /etc/medkey/api.env || { echo "Add ${setting%=*} to /etc/medkey/api.env first." >&2; exit 1; }
+done
 cd "$release"
 chown -R root:root .
 chmod 755 . /opt/medkey /opt/medkey/releases
