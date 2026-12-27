@@ -4,6 +4,7 @@ const { createFolderRouter } = require('./folders/folder-router');
 const { createMysqlFolderRepository } = require('./folders/mysql-folder-repository');
 const { executeFolderDeletion, startFolderDeletionSweeper } = require('./folders/folder-cleanup-worker');
 const { createUploadBudget } = require('./upload-budget');
+const { createTransferGate } = require('./transfer-gate');
 const { createDocumentRouter } = require('./documents/document-router');
 const { createMysqlDocumentRepository } = require('./documents/mysql-document-repository');
 const { createInMemoryAuditRepository } = require('./audit/in-memory-audit-repository');
@@ -204,6 +205,7 @@ function createApp({
 
   const { activeStaffGuard } = kmdm;
   const uploadBudget = createUploadBudget({ maxConcurrentPerUser: 2 });
+  const transferGate = createTransferGate();
 
   // Mounted before the folders router: its routes (/folders/:id/documents, ...)
   // would otherwise reach the folders router first.
@@ -217,6 +219,7 @@ function createApp({
     auditService: routerAuditSvc,
     clinicalRepository: resolvedClinicalRepo,
     uploadBudget,
+    transferGate,
     maxUploadBytes,
   }));
 
@@ -289,7 +292,7 @@ function createApp({
   kmdm.mountRotations(app, {
     repository, routeAuth, defaultRequireCsrf, defaultRequireAdmin,
     verifyReauth: folderReauthVerifier,
-    objectStorage, uploadBudget, maxUploadBytes,
+    objectStorage, uploadBudget, transferGate, maxUploadBytes,
   });
 
   app.use('/api/v1/admin/analytics', createAdminAnalyticsRouter({

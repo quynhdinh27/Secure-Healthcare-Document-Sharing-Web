@@ -2,6 +2,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const express = require('express');
 const multer = require('multer');
 const { createUploadBudget } = require('../upload-budget');
+const { createTransferGate } = require('../transfer-gate');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CATEGORIES = new Set(['MEDICAL_REPORT', 'LABORATORY_RESULT', 'PRESCRIPTION', 'MEDICAL_IMAGE', 'OTHER']);
@@ -85,6 +86,7 @@ function createDocumentRouter({
   auditService = null,
   clinicalRepository = null,
   uploadBudget = null,
+  transferGate = createTransferGate(),
   maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
   maxConcurrentUploadsPerUser = 2,
 } = {}) {
@@ -324,8 +326,8 @@ function createDocumentRouter({
       return sendResult(response, result, 201);
     };
   }
-  const uploadDocument = publish('NEW_DOCUMENT');
-  const createDocumentVersion = publish('NEW_VERSION');
+  const uploadDocument = transferGate.hold(publish('NEW_DOCUMENT'));
+  const createDocumentVersion = transferGate.hold(publish('NEW_VERSION'));
 
   router.get('/folders/:folderId/documents', guard, checkFolderId, async function listFolderDocuments(request, response) {
     const { query = '', category, page = '1' } = request.query;
@@ -359,7 +361,7 @@ function createDocumentRouter({
     return sendResult(response, result, 201);
   });
 
-  router.post('/folders/:folderId/documents', guard, checkFolderId, guardUploadBudget('NEW_DOCUMENT'), parseMultipart, uploadDocument);
+  router.post('/folders/:folderId/documents', guard, checkFolderId, guardUploadBudget('NEW_DOCUMENT'), transferGate.enter, parseMultipart, uploadDocument);
 
   router.get('/documents/:documentId', guard, checkDocumentId, async function getDocument(request, response) {
     const document = await documentRepository.findDocumentForUser(request.user.id, request.params.documentId);
@@ -459,14 +461,14 @@ function createDocumentRouter({
     return response.json(result);
   });
 
-  router.post('/documents/:documentId/versions', guard, checkDocumentId, guardUploadBudget('NEW_VERSION'), parseMultipart, createDocumentVersion);
+  router.post('/documents/:documentId/versions', guard, checkDocumentId, guardUploadBudget('NEW_VERSION'), transferGate.enter, parseMultipart, createDocumentVersion);
 
   router.get('/versions/:versionId/manifest', guard, checkVersionId, async function getVersionManifest(request, response) {
     const result = await documentRepository.getVersionManifestForUser(request.user.id, request.params.versionId);
     return sendResult(response, result);
   });
 
-  router.get('/versions/:versionId/content', guard, checkVersionId, async function downloadVersionCiphertext(request, response) {
+  router.get('/versions/:versionId/content', guard, checkVersionId, transferGate.enter, transferGate.hold(async function downloadVersionCiphertext(request, response) {
     const { revisionId } = request.query;
     if (revisionId !== undefined && !isUuid(revisionId)) {
       return response.status(400).json({ code: 'INVALID_DOCUMENT_INPUT' });
@@ -488,7 +490,7 @@ function createDocumentRouter({
     });
     response.set({ 'Content-Type': 'application/octet-stream', 'X-Crypto-Revision-Id': result.revisionId });
     return response.send(ciphertext);
-  });
+  }));
 
   return router;
 }

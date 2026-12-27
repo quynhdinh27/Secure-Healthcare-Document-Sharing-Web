@@ -108,4 +108,4 @@ Với MySQL có sẵn trên máy khác, chạy `npm --prefix backend run rename:
 
 **Bản local ngày 13/12/2026** chạy tại [127.0.0.1:4180](http://127.0.0.1:4180) với giao diện đã build, API thật và MySQL riêng. Đã thử phân quyền, ghi chú, thông báo, đọc lại tệp sau khi khởi động lại và khôi phục bản sao lưu vào database tạm.
 
-Xem [cách mở demo, kiểm thử và những việc còn lại khi chuyển lên cloud](DEPLOY.md). Chưa mở truy cập từ máy khác hoặc tạo tài nguyên cloud.
+Xem [cách mở demo, kiểm thử và những việc còn lại khi chuyển lên cloud](DEPLOY.md). Bản này chỉ mở được trên máy đã cài. Bản dùng chung chạy trên AWS từ ngày 27/12/2026, xem [hướng dẫn vận hành](../../infra/aws/README.md).

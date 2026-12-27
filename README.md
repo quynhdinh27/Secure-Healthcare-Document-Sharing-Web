@@ -25,7 +25,7 @@
 - **Phía máy chủ (`Express 5` + `MySQL 8`, migrations `000`–`024`):**
   - Quản lý phiên đăng nhập bằng cookie `HttpOnly`, kiểm tra `X-CSRF-Token` trên các thao tác ghi và yêu cầu xác thực lại mật khẩu (`Reauthentication`) cho các hành động nhạy cảm (thiết lập khóa, báo lộ khóa, thu hồi thiết bị, Admin cấp lại mật khẩu, xóa hồ sơ, retry xoay khóa).
   - Xác minh chữ ký `ECDSA` và cấu trúc `DEK_Envelope` ngay khi nhận upload/policy/commit.
-  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời (`upload-budget.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (lịch thử lại trong `Folder_Deletion_Operation` theo migration `022`).
+  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời của từng người (`upload-budget.js`), giới hạn tổng số tệp truyền cùng lúc để không cạn RAM (`transfer-gate.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (lịch thử lại trong `Folder_Deletion_Operation` theo migration `022`).
 
 ---
 
@@ -80,7 +80,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 
 | Lệnh | Mô tả |
 |---|---|
-| `npm --prefix backend test` | **162 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
+| `npm --prefix backend test` | **167 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
 | `npm run test:crypto` | **7 bài test** WebCrypto primitives (`AES-256-GCM`, `RSA-OAEP-3072`, `ECDSA P-256`, `Argon2id`) |
 | `npm run test:e2e` | **184 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
 | `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |

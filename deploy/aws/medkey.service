@@ -12,6 +12,8 @@ ExecStart=/usr/local/bin/node deploy/aws/server.cjs
 Restart=always
 RestartSec=5
 TimeoutStopSec=40
+# MySQL shares this 2 GB host. If the API ever leaks memory, only the API restarts.
+MemoryMax=1G
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict

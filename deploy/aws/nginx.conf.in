@@ -3,6 +3,7 @@
 # The API separately blocks an account after 10 wrong passwords from the same address.
 limit_req_zone $binary_remote_addr zone=medkey_auth:1m rate=120r/m;
 limit_req_zone $binary_remote_addr zone=medkey_api:2m rate=150r/s;
+server_tokens off;
 server {
     listen 80 default_server;
     server_name __IP__;
@@ -16,7 +17,6 @@ server {
     ssl_certificate /etc/letsencrypt/live/__IP__/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/__IP__/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    server_tokens off;
     root /opt/medkey/current/dist;
     index index.html;
     access_log off;

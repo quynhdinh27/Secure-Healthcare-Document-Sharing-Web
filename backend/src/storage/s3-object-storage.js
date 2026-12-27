@@ -28,7 +28,9 @@ function createS3ObjectStorage({
         const { Body } = await client.send(new GetObjectCommand({
           Bucket: bucket, Key: assertObjectKey(key), ChecksumMode: 'ENABLED',
         }));
-        return Buffer.from(await Body.transformToByteArray());
+        const bytes = await Body.transformToByteArray();
+        // Wraps the same memory. Buffer.from(bytes) would copy the whole file.
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       } catch (error) {
         // Callers handle a missing object the same way for every driver.
         if (error.name === 'NoSuchKey') {

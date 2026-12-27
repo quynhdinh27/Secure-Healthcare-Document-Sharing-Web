@@ -3,6 +3,7 @@ const express = require('express');
 const multer = require('multer');
 const { sha256Hex } = require('../verify-document-manifest');
 const { createUploadBudget } = require('../../upload-budget');
+const { createTransferGate } = require('../../transfer-gate');
 const { parseRotationRetry } = require('../../../../shared/kmdm/rotation-retry.mjs');
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -66,6 +67,7 @@ function createRotationWorkRouter({
   objectStorage,
   auditService = null,
   uploadBudget = null,
+  transferGate = createTransferGate(),
   maxUploadBytes = 25 * 1024 * 1024,
   maxConcurrentUploadsPerUser = 2,
 }) {
@@ -162,10 +164,13 @@ function createRotationWorkRouter({
       return response.type('application/octet-stream').send(ciphertext);
     };
   }
-  router.get('/items/:itemId/source', readInput, sendEvidence(false));
-  router.get('/items/:itemId/result', readInput, sendEvidence(true));
+  // Evidence without content is a small JSON response and needs no transfer slot.
+  const enterForContent = (request, response, next) => (
+    request.query.content === '1' ? transferGate.enter(request, response, next) : next());
+  router.get('/items/:itemId/source', readInput, enterForContent, transferGate.hold(sendEvidence(false)));
+  router.get('/items/:itemId/result', readInput, enterForContent, transferGate.hold(sendEvidence(true)));
 
-  router.put('/items/:itemId/result', readInput, guardUploadBudget, parseMultipart, async (request, response) => {
+  router.put('/items/:itemId/result', readInput, guardUploadBudget, transferGate.enter, parseMultipart, transferGate.hold(async (request, response) => {
     let metadata;
     try {
       metadata = JSON.parse(request.body?.metadata);
@@ -300,7 +305,7 @@ function createRotationWorkRouter({
       ipAddress: request.ip ?? null,
     });
     return sendResult(response, result, 201);
-  });
+  }));
 
   router.post('/review/renew', readInput, async (request, response) => {
     if (typeof repository.renewReviewLease !== 'function') {

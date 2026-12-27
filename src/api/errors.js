@@ -15,6 +15,8 @@ const MESSAGE_BY_CODE = {
   SIGNING_CERTIFICATE_INVALID: 'Ask your hospital operator to verify that your signing key has a valid certificate.',
   SIGNING_CERTIFICATE_REQUIRED: 'Ask your hospital operator to verify that your signing key has a valid certificate.',
   TOO_MANY_CONCURRENT_UPLOADS: 'Too many uploads are running. Wait for one to finish and try again.',
+  TOO_MANY_CONCURRENT_TRANSFERS: 'Too many files are loading. Wait for one to finish and try again.',
+  TRANSFERS_BUSY: 'Many files are being transferred right now. Try again in a few seconds.',
   VERSION_CONFLICT: 'A newer version was uploaded. Reload the page and try again.',
 };
 

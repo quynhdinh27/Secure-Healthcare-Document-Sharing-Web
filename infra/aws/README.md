@@ -63,6 +63,8 @@ Chủ tài khoản theo dõi số dư và hạn credit trong Billing. Cấu hìn
 - **Bản vá bảo mật.** Ubuntu tự cài hằng ngày. Khi bản vá cần khởi động lại, máy tự làm lúc 02:30 giờ Việt Nam theo [cấu hình này](../../deploy/aws/apt-auto-reboot.conf). Trang web ngắt khoảng một phút.
 - **Chi phí.** Budget `medkey-monthly` hiện chi phí trước credit so với mức 25 USD/tháng trong Billing. Chưa có email nhận cảnh báo. Thêm người nhận bằng khối `notification` trong [monitoring.tf](monitoring.tf).
 - **Dùng chung wifi.** Nginx giới hạn theo địa chỉ IP công cộng, nên cả lớp dùng chung một mức. Mức trong [nginx.conf.in](../../deploy/aws/nginx.conf.in) đã thử với 40 người đăng nhập và mở tài liệu trong 10 giây. Việc đoán mật khẩu được chặn riêng theo từng tài khoản trong API.
+- **Bộ nhớ.** Mỗi lượt tải lên hoặc tải xuống giữ cả tệp trong RAM. API [chỉ chạy 6 lượt một lúc](../../backend/src/transfer-gate.js), các lượt sau xếp hàng. Trên máy thử, 40 lượt tải tệp 25 MB cùng lúc giảm từ khoảng 1.090 MB xuống 290 MB RAM. [Dịch vụ](../../deploy/aws/medkey.service) cũng bị giới hạn 1 GB để không kéo MySQL dừng theo.
+- **SSH.** Chỉ tài khoản `ubuntu` đăng nhập được bằng khóa, theo [cấu hình này](../../deploy/aws/sshd-medkey.conf). Tài khoản root bị chặn.
 
 ## Sao lưu và cập nhật ứng dụng
 
