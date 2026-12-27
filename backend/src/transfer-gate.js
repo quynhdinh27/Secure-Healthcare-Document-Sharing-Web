@@ -1,6 +1,6 @@
 // An upload or download keeps the whole encrypted file in memory. This caps how many
 // run at once for the entire API, so a burst waits in line instead of using up all RAM.
-function createTransferGate({ maxActive = 6, maxWaiting = 100, maxPerUser = 20, waitMs = 30_000 } = {}) {
+function createTransferGate({ maxActive = 12, maxWaiting = 100, maxPerUser = 20, waitMs = 30_000 } = {}) {
   const slots = new WeakMap();
   const countByUser = new Map();
   const queue = [];

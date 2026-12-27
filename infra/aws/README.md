@@ -39,14 +39,18 @@ Mở `<url>/login`. Nhân viên mở **Account → Restore document access**, nh
 
 **Dừng EC2 giữ lại IP và ổ đĩa.** Đừng dùng `terraform destroy` để tắt máy. EC2 bật chống chấm dứt (`disable_api_termination`) và ổ gốc được giữ lại nếu máy bị chấm dứt (`delete_on_termination = false`). Khi chủ động bỏ hẳn môi trường, cần tự xóa ổ này để không bị tính tiền tiếp.
 
-Ước tính cho 730 giờ/tháng theo [bảng giá EC2 và EBS Mumbai](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/ap-south-1/index.csv) và [giá IPv4 công cộng](https://aws.amazon.com/vpc/pricing/) ngày 27/12/2026, trước credit, thuế, S3 và lưu lượng phát sinh.
+Ước tính cho 730 giờ/tháng theo [bảng giá EC2 và EBS Mumbai](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/ap-south-1/index.csv) và [giá IPv4 công cộng](https://aws.amazon.com/vpc/pricing/) ngày 28/12/2026, trước credit, thuế, S3 và lưu lượng phát sinh.
 
 | Tài nguyên | Chạy cả tháng | Dừng cả tháng |
 | --- | ---: | ---: |
-| EC2 Linux t3.small, CPU credits Standard | 16,35 USD | 0 USD |
+| EC2 Linux c7i-flex.large, 2 vCPU và 4 GB RAM | 61,90 USD | 0 USD |
 | EBS gp3 20 GiB | 1,82 USD | 1,82 USD |
 | Elastic IP | 3,65 USD | 3,65 USD |
-| Tổng theo đơn giá chưa làm tròn | **21,83 USD** | **5,47 USD** |
+| Tổng theo đơn giá chưa làm tròn | **67,37 USD** | **5,47 USD** |
+
+**Hết credit thì tài khoản đóng.** Theo [AWS](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html), Free Plan kết thúc khi hết credit hoặc sau 6 tháng, tùy mốc nào đến trước. Khi đó tài khoản tự đóng và mất quyền truy cập dữ liệu, trừ khi nâng lên Paid Plan trong 90 ngày. Với 120 USD credit, máy này chạy liên tục được khoảng 54 ngày. Tắt máy khi không dùng để kéo dài.
+
+Từ 27/12/2026 trở về trước máy là `t3.small` (2 GB RAM, tổng 21,83 USD/tháng). Muốn đổi loại máy, sửa `instance_type` trong [main.tf](main.tf), xem plan rồi apply. Kế hoạch phải là cập nhật tại chỗ. IP và ổ đĩa giữ nguyên, trang web ngắt khoảng nửa phút. Free Plan chỉ cho dùng các loại máy trong `aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true`.
 
 Chủ tài khoản theo dõi số dư và hạn credit trong Billing. Cấu hình này không tự nâng gói AWS.
 
@@ -61,9 +65,9 @@ Chủ tài khoản theo dõi số dư và hạn credit trong Billing. Cấu hìn
 
 - **Máy treo.** [monitoring.tf](monitoring.tf) khởi động lại EC2 khi kiểm tra hệ điều hành lỗi 3 phút liên tiếp. Máy đang dừng không bị bật lại.
 - **Bản vá bảo mật.** Ubuntu tự cài hằng ngày. Khi bản vá cần khởi động lại, máy tự làm lúc 02:30 giờ Việt Nam theo [cấu hình này](../../deploy/aws/apt-auto-reboot.conf). Trang web ngắt khoảng một phút.
-- **Chi phí.** Budget `medkey-monthly` hiện chi phí trước credit so với mức 25 USD/tháng trong Billing. Chưa có email nhận cảnh báo. Thêm người nhận bằng khối `notification` trong [monitoring.tf](monitoring.tf).
+- **Cảnh báo.** Khi máy treo hoặc 26 giờ không có bản sao lưu mới trên S3, [monitoring.tf](monitoring.tf) gửi tin vào SNS topic `medkey-demo-mumbai-alerts`. Budget `medkey-monthly` báo khi chi phí tháng, tính trước credit, được dự báo hoặc đã vượt 75 USD. Người nhận nằm ở `alert_emails = ["..."]` trong `terraform.tfvars`, không đưa vào Git. Sau khi apply, mỗi người phải bấm link xác nhận AWS gửi tới email. Danh sách trống thì không ai nhận được cảnh báo.
 - **Dùng chung wifi.** Nginx giới hạn theo địa chỉ IP công cộng, nên cả lớp dùng chung một mức. Mức trong [nginx.conf.in](../../deploy/aws/nginx.conf.in) đã thử với 40 người đăng nhập và mở tài liệu trong 10 giây. Việc đoán mật khẩu được chặn riêng theo từng tài khoản trong API.
-- **Bộ nhớ.** Mỗi lượt tải lên hoặc tải xuống giữ cả tệp trong RAM. API [chỉ chạy 6 lượt một lúc](../../backend/src/transfer-gate.js), các lượt sau xếp hàng. Trên máy thử, 40 lượt tải tệp 25 MB cùng lúc giảm từ khoảng 1.090 MB xuống 290 MB RAM. [Dịch vụ](../../deploy/aws/medkey.service) cũng bị giới hạn 1 GB để không kéo MySQL dừng theo.
+- **Bộ nhớ.** Mỗi lượt tải lên hoặc tải xuống giữ cả tệp trong RAM. API [chỉ chạy 12 lượt một lúc](../../backend/src/transfer-gate.js), các lượt sau xếp hàng. Trên máy thử, 40 lượt tải tệp 25 MB cùng lúc dùng cao nhất khoảng 470 MB RAM, so với 1.090 MB khi chưa có giới hạn. [Dịch vụ](../../deploy/aws/medkey.service) cũng bị giới hạn 2 GB để không kéo MySQL dừng theo.
 - **SSH.** Chỉ tài khoản `ubuntu` đăng nhập được bằng khóa, theo [cấu hình này](../../deploy/aws/sshd-medkey.conf). Tài khoản root bị chặn.
 
 ## Sao lưu và cập nhật ứng dụng
@@ -94,7 +98,16 @@ ssh "${ssh_opts[@]}" "ubuntu@$ip" 'systemctl is-active nginx mysql medkey medkey
 )
 ```
 
-EC2 cũng tự sao lưu MySQL lúc 02:00 giờ Việt Nam qua `medkey-backup.timer`. Bảy bản mới nhất nằm ở `/var/backups/medkey` và mỗi bản được [gửi lên S3](../../deploy/aws/upload-backup.cjs). Xem lần chạy gần nhất bằng `sudo journalctl -u medkey-backup -n 20`. S3 và EC2 cùng một tài khoản AWS, nên vẫn cần định kỳ lấy bản sao về máy bằng lệnh trên.
+EC2 cũng tự sao lưu MySQL lúc 02:00 giờ Việt Nam qua `medkey-backup.timer`. Bảy bản mới nhất nằm ở `/var/backups/medkey` và mỗi bản được [gửi lên S3](../../deploy/aws/upload-backup.cjs). Xem lần chạy gần nhất bằng `sudo journalctl -u medkey-backup -n 20`. S3 và EC2 cùng một tài khoản AWS, nên cần thêm bản sao ở ngoài.
+
+[pull-backup.sh](../../deploy/aws/pull-backup.sh) tự lấy database và mọi tệp mã hóa về máy vận hành lúc 12:00 mỗi ngày, hoặc ngay khi mở máy nếu lỡ giờ. Bảy bản mới nhất nằm ở `$ops/daily`. Tệp không đổi được dùng chung giữa các bản nên không tốn thêm chỗ. Nếu 3 ngày liền không lấy được, máy hiện thông báo. Lỗi hay gặp là địa chỉ mạng đã đổi, khi đó cập nhật `ssh_cidr`.
+
+```bash
+bash deploy/aws/pull-backup.sh "$ops"             # lấy một bản ngay
+bash deploy/aws/pull-backup.sh "$ops" --install   # bật lịch hằng ngày
+systemctl --user list-timers medkey-pull-backup.timer
+systemctl --user disable --now medkey-pull-backup.timer   # tắt lịch
+```
 
 Bảo vệ tệp SQL như dữ liệu riêng tư. Khi kiểm tra phục hồi, dùng MySQL 8 riêng với schema trống. Kiểm tra `SHA256SUMS` rồi nạp `database.sql.gz`. Trỏ các biến `DB_*` tới MySQL này, đặt `STORAGE_DRIVER=s3`, `S3_BUCKET` và `AWS_REGION`, rồi chạy lệnh sau để đối chiếu kích thước và SHA-256 của từng tệp với S3. Kết quả đạt khi `failed` và `toCopy` đều bằng 0. Thư mục đầu vào có thể là `$dest/objects`.
 
