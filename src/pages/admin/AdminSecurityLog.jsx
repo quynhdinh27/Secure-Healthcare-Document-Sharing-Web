@@ -101,9 +101,9 @@ export default function AdminSecurityLog() {
     });
   }, [eventState.rows, eventFilter, eventQuery]);
 
-  const completedCount = rotationRows.filter((r) => r.status === 'COMPLETED').length;
-  const activeCount = rotationRows.filter((r) => !['COMPLETED', 'CANCELLED', 'SUPERSEDED'].includes(r.status)).length;
-  const compromiseCount = eventState.rows.filter((e) => /^KEY_COMPROMISE/.test(e.type ?? '')).length;
+  // Both tables load one page at a time, so the totals come from the analytics API.
+  const summary = useAsync(() => api.getAdminAnalytics(30).then((r) => r.totals), []);
+  const count = (key) => summary.data?.[key] ?? (summary.loading ? '…' : '—');
 
   return (
     <>
@@ -112,15 +112,15 @@ export default function AdminSecurityLog() {
       <section aria-label="Key security summary" className="metric-strip metric-strip--three">
         <div className="metric-cell metric-cell--static">
           <span className="metric-cell__label">Completed DEK rotations</span>
-          <strong className="metric-cell__val tabular">{rotations.loading && !rotations.data ? '…' : completedCount}</strong>
+          <strong className="metric-cell__val tabular">{count('completedRotations')}</strong>
         </div>
-        <div className={`metric-cell metric-cell--static${activeCount > 0 ? ' metric-cell--warn' : ''}`}>
+        <div className={`metric-cell metric-cell--static${summary.data?.activeRotations > 0 ? ' metric-cell--warn' : ''}`}>
           <span className="metric-cell__label">Active key rotations</span>
-          <strong className="metric-cell__val tabular">{rotations.loading && !rotations.data ? '…' : activeCount}</strong>
+          <strong className="metric-cell__val tabular">{count('activeRotations')}</strong>
         </div>
-        <div className={`metric-cell metric-cell--static${compromiseCount > 0 ? ' metric-cell--danger' : ''}`}>
-          <span className="metric-cell__label">Compromise incidents</span>
-          <strong className="metric-cell__val tabular">{eventState.loading ? '…' : compromiseCount}</strong>
+        <div className={`metric-cell metric-cell--static${summary.data?.compromiseIncidents > 0 ? ' metric-cell--danger' : ''}`}>
+          <span className="metric-cell__label">Compromise incidents (30d)</span>
+          <strong className="metric-cell__val tabular">{count('compromiseIncidents')}</strong>
         </div>
       </section>
 

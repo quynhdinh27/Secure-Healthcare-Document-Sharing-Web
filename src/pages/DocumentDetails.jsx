@@ -374,9 +374,9 @@ export default function DocumentDetails() {
   }
 
   return (
-    <Async state={doc}>
+    <Async state={doc} page={{ what: 'document', backTo: `/folders/${folderId}`, backLabel: 'Treatment folder' }}>
       {(d) => (
-        <Async state={folder}>
+        <Async state={folder} page={{ what: 'folder', backTo: '/folders', backLabel: 'Treatment folders' }}>
           {(f) => {
             if (d.folderId && String(d.folderId) !== String(f.id)) {
               return (

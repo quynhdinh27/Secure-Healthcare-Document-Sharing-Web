@@ -151,7 +151,7 @@ export default function MedKeyLanding() {
           </div>
           <figure className="heroart">
             <img
-              src={`${import.meta.env?.BASE_URL ?? '/'}images/clinical-folder.png`}
+              src={`${import.meta.env?.BASE_URL ?? '/'}images/clinical-folder.webp`}
               width="1254"
               height="1254"
               alt="Blue medical folder with a patient chart and a chest X-ray"

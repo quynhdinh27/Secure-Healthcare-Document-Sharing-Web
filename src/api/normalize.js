@@ -56,6 +56,21 @@ export const humanize = (t) => {
   return s ? s[0].toUpperCase() + s.slice(1) : '—';
 };
 
+const INTERNAL_DETAILS = new Set(['policyVersion', 'generation']);
+const detailValue = (value) => (Array.isArray(value) ? value.map(detailValue).join(', ')
+  : typeof value === 'object' && value !== null ? describeDetails(value) : String(value));
+const detailLabel = (key) => humanize(String(key).replace(/([a-z0-9])([A-Z])/g, '$1 $2'))
+  .replace(/\b(id|ip)\b/gi, (word) => word.toUpperCase());
+
+/** Readable audit details. `staff` leaves out internal IDs and counters that mean nothing on the ward. */
+export function describeDetails(details, { staff = false } = {}) {
+  return Object.entries(details ?? {})
+    .filter(([key, value]) => value != null && value !== ''
+      && !(staff && (/(^|[a-z])Ids?$|^ids?$|Sha256$|Hash$/.test(key) || INTERNAL_DETAILS.has(key))))
+    .map(([key, value]) => `${detailLabel(key)}: ${detailValue(value)}`)
+    .join(' · ');
+}
+
 export const nUser = (raw = {}) => {
   const u = raw?.user ?? raw ?? {};
   const accountType = up(pick(u, 'accountType', 'systemRole'), '');
@@ -241,26 +256,27 @@ export const ROTATION_REASONS = {
   KEY_REPLACED: 'Key replaced',
 };
 
+// Shown when the server only knows the target's ID.
+const TARGET_LABELS = {
+  DOCUMENT: 'Document',
+  DOCUMENT_NOTE: 'Clinical note',
+  DOCUMENT_VERSION: 'Document version',
+  FOLDER: 'Treatment folder',
+  USER_SESSION: 'Sign-in session',
+  USER_KEY: 'Security key',
+  USER_DEVICE: 'Workstation',
+};
+
 const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const nEvent = (e = {}) => {
   const type = pick(e, 'type', 'actionType', 'eventType', 'action');
   const detailsObj = e.details && typeof e.details === 'object' ? e.details : null;
-  const detailSummary = e.detail
-    ?? (detailsObj
-      ? Object.entries(detailsObj)
-        .filter(([, v]) => v != null && v !== '')
-        .map(([k, v]) => `${humanize(k)}: ${Array.isArray(v) ? v.join(', ') : String(v)}`)
-        .join(' · ')
-      : undefined);
+  const detailSummary = e.detail ?? (detailsObj ? describeDetails(detailsObj) : undefined);
   const rawItem = pick(e, 'targetName', 'itemName', 'documentName', 'folderName', 'targetId');
   const safeItem = rawItem && !UUID_LIKE_RE.test(String(rawItem))
     ? rawItem
-    : (e.documentName || e.folderName || (String(e.targetType || '').toUpperCase() === 'DOCUMENT'
-      ? 'Document'
-      : String(e.targetType || '').toUpperCase() === 'FOLDER'
-        ? 'Treatment folder'
-        : rawItem));
+    : (e.documentName || e.folderName || TARGET_LABELS[String(e.targetType || '').toUpperCase()] || rawItem);
   return {
     id: pick(e, 'eventId', 'logId', 'id') ?? `${type}-${e.createdAt}`,
     at: pick(e, 'occurredAt', 'createdAt', 'timestamp'),

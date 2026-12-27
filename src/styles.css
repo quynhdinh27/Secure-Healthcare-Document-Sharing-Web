@@ -98,7 +98,7 @@
 
   /* Quiet muted restricted controls */
   --restricted-bg: #F3F6FA;
-  --restricted-ink: #7D8C9D;
+  --restricted-ink: #5F7086;
   --restricted-border: #D6DFE8;
 
   /* Typography */
@@ -461,7 +461,6 @@ button, input, select, textarea {
   border-color: var(--restricted-border);
   color: var(--restricted-ink);
   cursor: not-allowed;
-  opacity: 0.78;
 }
 
 /* Role-personalized muted controls: solid hairline border, single icon, clean tooltip */
@@ -901,7 +900,7 @@ button, input, select, textarea {
   font-size: 13px;
 }
 
-.folder-meta > span + span::before {
+.folder-meta > span:not(.badge, .role-badge) + span:not(.badge, .role-badge)::before {
   content: "·";
   margin-right: 12px;
   color: var(--line-strong);

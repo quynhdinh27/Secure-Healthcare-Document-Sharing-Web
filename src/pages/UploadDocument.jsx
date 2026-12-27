@@ -178,7 +178,7 @@ export default function UploadDocument() {
   }
 
   return (
-    <Async state={folder}>
+    <Async state={folder} page={{ what: 'folder', backTo: '/folders', backLabel: 'Treatment folders' }}>
       {(f) => (
         <>
           <nav className="breadcrumbs" aria-label="Breadcrumb">

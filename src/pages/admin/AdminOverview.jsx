@@ -14,6 +14,8 @@ function formatShortDay(isoDate) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
+const countOf = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
 function ActivityTrendChart({ series }) {
   const [activeIdx, setActiveIdx] = useState(null);
 
@@ -67,8 +69,8 @@ function ActivityTrendChart({ series }) {
         {focused && (
           <div className="analytics-readout tabular" aria-live="polite">
             <strong>{formatShortDay(focused.date)}</strong>
-            <span>{focused.logins} sign-ins</span>
-            <span>{focused.uploads} uploads</span>
+            <span>{countOf(focused.logins, 'sign-in')}</span>
+            <span>{countOf(focused.uploads, 'upload')}</span>
             <span>{focused.securityEvents} security</span>
             {focused.failedEvents > 0 && (
               <span className="analytics-readout__fail">{focused.failedEvents} failed</span>
@@ -116,7 +118,7 @@ function ActivityTrendChart({ series }) {
               className={`analytics-slot${isSelected ? ' is-active' : ''}`}
               tabIndex={0}
               role="button"
-              aria-label={`${formatShortDay(row.date)}: ${row.logins} sign-ins, ${row.uploads} uploads, ${row.securityEvents} security events`}
+              aria-label={`${formatShortDay(row.date)}: ${countOf(row.logins, 'sign-in')}, ${countOf(row.uploads, 'upload')}, ${countOf(row.securityEvents, 'security event')}`}
               onMouseEnter={() => setActiveIdx(idx)}
               onFocus={() => setActiveIdx(idx)}
               onMouseLeave={() => setActiveIdx(null)}

@@ -32,6 +32,9 @@ export default function Accounts() {
     [query, statusFilter, typeFilter, deptFilter, page],
   );
   const depts = useAsync(api.listDepartments, []);
+  // The table holds one filtered page, so hospital-wide counts come from the analytics totals.
+  const summary = useAsync(() => api.getAdminAnalytics(7).then((r) => r.totals), []);
+  const count = (key) => summary.data?.[key] ?? (summary.loading ? '…' : '—');
 
   const deptList = depts.data ?? [];
   const rows = useMemo(() => (st.data?.rows ?? []).filter((u) => {
@@ -48,16 +51,6 @@ export default function Accounts() {
     return true;
   }), [st.data, query, statusFilter, typeFilter, deptFilter]);
 
-  const counts = useMemo(() => {
-    const all = st.data?.rows ?? [];
-    return {
-      total: st.data?.pagination?.total ?? all.length,
-      active: all.filter((u) => u.status === 'ACTIVE').length,
-      staff: all.filter((u) => !u.isAdmin).length,
-      admins: all.filter((u) => u.isAdmin).length,
-    };
-  }, [st.data]);
-
   const totalPages = st.data?.pagination?.totalPages ?? 1;
   const hasFilters = Boolean(query.trim() || statusFilter || typeFilter || deptFilter);
 
@@ -70,26 +63,19 @@ export default function Accounts() {
         </Button>
       </PageHeader>
 
-      {st.data && (
-        <section className="metric-strip" aria-label="Accounts summary">
-          <div className="metric-cell metric-cell--static">
-            <span className="metric-cell__label">Total accounts</span>
-            <strong className="metric-cell__val tabular">{counts.total}</strong>
+      <section className="metric-strip" aria-label="Accounts summary">
+        {[
+          ['Total accounts', 'totalAccounts'],
+          ['Active', 'activeAccounts'],
+          ['Clinical staff', 'staffAccounts'],
+          ['Administrators', 'adminAccounts'],
+        ].map(([label, key]) => (
+          <div key={key} className="metric-cell metric-cell--static">
+            <span className="metric-cell__label">{label}</span>
+            <strong className="metric-cell__val tabular">{count(key)}</strong>
           </div>
-          <div className="metric-cell metric-cell--static">
-            <span className="metric-cell__label">Active</span>
-            <strong className="metric-cell__val tabular">{counts.active}</strong>
-          </div>
-          <div className="metric-cell metric-cell--static">
-            <span className="metric-cell__label">Clinical staff</span>
-            <strong className="metric-cell__val tabular">{counts.staff}</strong>
-          </div>
-          <div className="metric-cell metric-cell--static">
-            <span className="metric-cell__label">Administrators</span>
-            <strong className="metric-cell__val tabular">{counts.admins}</strong>
-          </div>
-        </section>
-      )}
+        ))}
+      </section>
 
       <section className="worklist-panel" aria-label="Hospital accounts directory">
         <div className="worklist-bar">
@@ -168,7 +154,7 @@ export default function Accounts() {
         <CreateAccount
           deptsState={depts}
           onClose={() => setCreating(false)}
-          onDone={() => { setCreating(false); st.reload(); }}
+          onDone={() => { setCreating(false); st.reload(); summary.reload(); }}
         />
       )}
     </>
