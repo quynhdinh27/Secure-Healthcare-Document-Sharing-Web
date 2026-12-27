@@ -132,11 +132,25 @@ export async function checkPasswordRecovery({ user: { userId, email }, originalP
     'After a second reset the independent passphrase restores both keys without rewriting backups');
   await verifyRecoveredPair();
 
+  // The user replaces their own password. Keys already open in this tab stay usable.
+  const ownPassword = 'Own-Choice!2026-Linh';
+  await assert.rejects(api.changePassword({ currentPassword: 'Wrong-login!2026', newPassword: ownPassword }),
+    { code: 'INVALID_CREDENTIALS' });
+  await assert.rejects(api.changePassword({ currentPassword: secondPassword, newPassword: secondPassword }),
+    { code: 'VALIDATION_ERROR' });
+  await api.changePassword({ currentPassword: secondPassword, newPassword: ownPassword });
+  ok((await api.getCurrentUser()).user.userId === userId && (await localKeys()).every(Boolean),
+    'Changing the password keeps this session and its unlocked keys');
+  await assert.rejects(login(email, secondPassword), { code: 'INVALID_CREDENTIALS' });
+  await login(email, ownPassword);
+  assert.deepEqual(await backups(), protectedPair);
+  ok(true, 'Only the new password signs in, and the key backups keep their recovery passphrase');
+
   // An actual compromise is a separate lifecycle event. Only its ENC key changes.
   await api.reportKeyCompromise(ENC.id, { reason: 'USER_REPORTED' });
   await Promise.all(pair.map(({ id }) => removeLocalKey(userId, id)));
-  await login(email, secondPassword);
-  const restore = { userId, currentPassword: secondPassword, method: 'passphrase', secret: newPassphrase };
+  await login(email, ownPassword);
+  const restore = { userId, currentPassword: ownPassword, method: 'passphrase', secret: newPassphrase };
   await assert.rejects(recoverDocumentAccess({ ...restore, secret: 'Wrong recovery phrase' }), /Could not unlock/);
   ok(!(await keyOverview(userId)).ENC, 'Wrong recovery credentials cannot trigger a new enrollment after compromise');
   await recoverDocumentAccess(restore);

@@ -37,6 +37,7 @@ export default function Layout({ children }) {
   const navType = useNavigationType();
   const locked = !user.isAdmin && pathname !== '/account' && ['MISSING_LOCAL', 'NOT_SET_UP'].includes(status);
   const setup = status === 'NOT_SET_UP';
+  const accountLabel = user.isAdmin ? 'Account' : 'Account & workstations';
   const locSig = `${locKey}|${pathname}|${search}|${hash}`;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -366,12 +367,8 @@ export default function Layout({ children }) {
           </nav>
 
           <div className="sidebar-foot">
-            {user.isAdmin ? (
-              <div className="user-chip">{profile}</div>
-            ) : (
-              <Link to="/account" className={`user-chip user-chip--link${pathname.startsWith('/account') ? ' active' : ''}`}
-                onClick={onDrawerNavClick}>{profile}</Link>
-            )}
+            <Link to="/account" className={`user-chip user-chip--link${pathname.startsWith('/account') ? ' active' : ''}`}
+              onClick={onDrawerNavClick}>{profile}</Link>
             {signoutError && (
               <div role="alert" className="sidebar-signout-alert">
                 <Icon name="x-circle" size={15} />
@@ -412,10 +409,8 @@ export default function Layout({ children }) {
                 </button>
               ) : (
                 <>
-                  {user.isAdmin ? <div className="mk-profile">{profile}</div> : (
-                    <Link to="/account" aria-label={`${user.name} · Account & workstations`} title="Account & workstations" className="mk-profile"
-                      aria-current={pathname.startsWith('/account') ? 'page' : undefined}>{profile}</Link>
-                  )}
+                  <Link to="/account" aria-label={`${user.name} · ${accountLabel}`} title={accountLabel} className="mk-profile"
+                    aria-current={pathname.startsWith('/account') ? 'page' : undefined}>{profile}</Link>
                   <button type="button" className="mk-square" disabled={signingOut} onClick={handleLogout}
                     title="Sign out" aria-label={signingOut ? 'Signing out…' : 'Sign out'}>
                     <Icon name="logout" />

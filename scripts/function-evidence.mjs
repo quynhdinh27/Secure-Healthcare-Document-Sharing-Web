@@ -93,6 +93,7 @@ group('auth/mysql-session-repository', 'auth-routes', {
   getCsrfToken: 'User_Session',
   reauthenticate: 'User User_Session Audit_Log',
 });
+group('users/mysql-user-repository', 'account-recovery', { changePassword: 'User User_Session Audit_Log' });
 group('users/mysql-user-repository', 'audit-and-departments', {
   searchStaff: 'User Department', listDepartments: 'Department',
 });

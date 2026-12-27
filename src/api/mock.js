@@ -497,6 +497,13 @@ function scheduleDeletion(op) {
 
 /* ---------------- helpers ---------------- */
 const passwordReset = (userId) => S.passwordResets?.[userId];
+const validPassword = (value) => typeof value === 'string' && value.length >= 8 && value.length <= 128;
+async function setPassword(userId, password) {
+  const salt = uid();
+  const hash = await hashRecord([salt, password]);
+  (S.passwordResets ??= {})[userId] = { salt, hash };
+  return salt;
+}
 const sessionDevice = () => sessionStorage.getItem('mock.device');
 const browserDeviceKey = (userId) => `medshare.mock.device.${userId}`;
 const browserDevice = (userId) => globalThis.localStorage?.getItem(browserDeviceKey(userId))
@@ -771,6 +778,19 @@ on('POST', '/auth/reauthenticate', async ({ b }) => {
   }
   sessionStorage.setItem('mock.reauthenticatedAt', String(Date.now()));
   return { ok: true };
+});
+on('POST', '/auth/change-password', async ({ b }) => {
+  const u = need();
+  const previous = passwordReset(u.userId);
+  if (!validPassword(b?.newPassword)) fail(400, 'Use 8–128 characters for the new password.', 'VALIDATION_ERROR');
+  if (b.newPassword === b.currentPassword) fail(400, 'Choose a password you are not using now.', 'VALIDATION_ERROR');
+  if (!b.currentPassword || (previous && await hashRecord([previous.salt, b.currentPassword]) !== previous.hash)) {
+    fail(401, 'Password is incorrect.', 'INVALID_CREDENTIALS');
+  }
+  // Other tabs still hold the previous version, so only this tab stays signed in.
+  sessionStorage.setItem('mock.passwordVersion', await setPassword(u.userId, b.newPassword));
+  log('ACCOUNT_PASSWORD_CHANGE', { result: 'SUCCESS' });
+  return { changed: true };
 });
 on('GET', '/departments', () => { need(); return DEFAULT_DEPARTMENTS; });
 on('GET', '/users', async ({ q }) => {
@@ -1937,14 +1957,9 @@ on('GET', '/admin/users/:id', ({ p }) => { adminOnly(); return userOf(p.id) ?? f
 on('POST', '/admin/users/:id/reset-password', async ({ p, b }) => {
   adminOnly();
   const u = userOf(p.id) ?? fail(404, 'Account not found.', 'USER_NOT_FOUND');
-  const password = b?.newPassword;
-  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-    fail(400, 'Use 8–128 characters for the new password.', 'VALIDATION_ERROR');
-  }
-  const salt = uid();
-  const hash = await hashRecord([salt, password]);
+  if (!validPassword(b?.newPassword)) fail(400, 'Use 8–128 characters for the new password.', 'VALIDATION_ERROR');
+  await setPassword(u.userId, b.newPassword);
   adminLog('ACCOUNT_PASSWORD_RESET', u, 'SUCCESS');
-  (S.passwordResets ??= {})[u.userId] = { salt, hash };
   return { reset: true, user: { ...u } };
 });
 on('PATCH', '/admin/users/:id', ({ p, b }) => { adminOnly(); const u = userOf(p.id); Object.assign(u, b); adminLog('ACCOUNT_UPDATED', u, 'Updated'); return u; });

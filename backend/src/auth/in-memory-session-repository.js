@@ -172,12 +172,12 @@ function createInMemorySessionRepository({ userRepository }) {
       };
     },
 
-    async revokeUserSessions(userId, reason) {
+    async revokeUserSessions(userId, reason, keepSessionId = null) {
       const targetUserId = String(userId);
       const nowIso = new Date().toISOString();
       let count = 0;
       for (const session of sessionsById.values()) {
-        if (session.userId === targetUserId && session.revokedAt === null) {
+        if (session.userId === targetUserId && session.revokedAt === null && session.sessionId !== keepSessionId) {
           session.revokedAt = nowIso;
           session.revokeReason = reason;
           count += 1;

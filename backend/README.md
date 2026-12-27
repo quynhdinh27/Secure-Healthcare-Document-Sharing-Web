@@ -29,8 +29,9 @@ Chạy `npm run rename:demo-users` để xem trước, sau đó `npm run rename:
 
 - **`AUTH_MODE=session` (mặc định, dùng khi nối với Frontend thật):** Xác thực bằng cookie phiên `HttpOnly`, kiểm tra `X-CSRF-Token` trên các phương thức ghi (`POST`/`PUT`/`PATCH`/`DELETE`), và hỗ trợ xác thực lại mật khẩu ngắn hạn (`/api/v1/auth/reauthenticate`) cho thao tác nhạy cảm.
 - **`AUTH_MODE=dev` (chỉ phục vụ script CLI / `smoke:documents`):** Tin cậy header `X-Dev-User-Id` trên `127.0.0.1`. Tự động bị từ chối nếu `NODE_ENV=production`.
-- **Chống đoán mật khẩu:** Sau 10 lần sai cho cùng tài khoản từ cùng địa chỉ mạng, API trả 429 `TOO_MANY_ATTEMPTS` trong 15 phút. Đăng nhập và xác thực lại được đếm riêng. Người khác trên cùng mạng không bị ảnh hưởng.
-- **Truyền tệp cùng lúc:** API giữ cả tệp trong RAM khi tải lên và tải xuống, nên [chỉ chạy 6 lượt một lúc](src/transfer-gate.js). Lượt sau tự xếp hàng. API trả 429 `TOO_MANY_CONCURRENT_TRANSFERS` khi một tài khoản có hơn 20 lượt, và 503 `TRANSFERS_BUSY` khi hàng đợi đầy hoặc chờ quá 30 giây.
+- **Chống đoán mật khẩu:** Sau 10 lần sai cho cùng tài khoản từ cùng địa chỉ mạng, API trả 429 `TOO_MANY_ATTEMPTS` trong 15 phút. Đăng nhập và xác thực lại được đếm riêng. Đổi mật khẩu dùng chung số lần với xác thực lại. Người khác trên cùng mạng không bị ảnh hưởng.
+- **Đổi mật khẩu:** Nhân viên và admin tự đổi ở trang `/account` qua `POST /api/v1/auth/change-password` với `currentPassword` và `newPassword` (8–128 ký tự). Phiên đang dùng được giữ, các phiên khác bị đăng xuất. Cụm từ khôi phục không đổi.
+- **Truyền tệp cùng lúc:** API giữ cả tệp trong RAM khi tải lên và tải xuống, nên [chỉ chạy 12 lượt một lúc](src/transfer-gate.js). Lượt sau tự xếp hàng. API trả 429 `TOO_MANY_CONCURRENT_TRANSFERS` khi một tài khoản có hơn 20 lượt, và 503 `TRANSFERS_BUSY` khi hàng đợi đầy hoặc chờ quá 30 giây.
 
 Môi trường local lưu ciphertext trong `data/objects/` (`STORAGE_DRIVER=local`). Trên AWS, `STORAGE_DRIVER=s3` lưu ciphertext vào bucket riêng tư `S3_BUCKET` tại `AWS_REGION` bằng IAM role của EC2, không cần access key. Cả hai đi kèm cơ chế đặt chỗ trước khi ghi và hàng đợi dọn dẹp nền (`Pending_Object_Deletion` + `Folder_Deletion_Retry`).
 

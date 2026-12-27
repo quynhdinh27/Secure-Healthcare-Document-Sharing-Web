@@ -5,8 +5,10 @@ import { nDevice } from '../api/normalize';
 import { useAuth } from '../auth/AuthContext';
 import { Async, Badge, Button, Field, Modal, Notice, PageHeader, StatusBadge, Table } from '../components/ui';
 import DocumentRecovery from '../components/DocumentRecovery';
+import ProfileCard from '../components/ProfileCard';
 import { Icon } from '../components/Icons';
 import { useReauth, useRouteGuard, useToast } from '../components/Providers';
+import { PASSPHRASE_BACKUP } from '../crypto/keys/backup';
 import { keyOverview } from '../services/vault';
 import { fmtDate } from '../utils/format';
 import { useAsync } from '../utils/hooks';
@@ -15,7 +17,19 @@ const DEVICE_SESSION_ENDED = 'Your session ended. Sign in again to continue.';
 const DEVICE_REVOKED = 'This workstation was signed out. Sign in again to continue.';
 const COMPROMISE_REPORTED = 'Workstation access was revoked and sessions were closed. Sign in again to reactivate access.';
 
-export default function AccountDevices() {
+export default function Account() {
+  const { user } = useAuth();
+  if (!user.isAdmin) return <AccountDevices />;
+  // Administrators hold no document keys, so they only manage their sign-in.
+  return (
+    <>
+      <PageHeader title="Account" />
+      <ProfileCard />
+    </>
+  );
+}
+
+function AccountDevices() {
   const { user, endSession } = useAuth();
   const toast = useToast();
   const reauth = useReauth();
@@ -29,7 +43,8 @@ export default function AccountDevices() {
 
   const devices = useAsync(() => api.listDevices().then((rows) => rows.map(nDevice)), [user.id]);
   const keys = useAsync(() => keyOverview(user.id), [user.id]);
-  const activeEncKey = keys.data?.ENC?.status === 'ACTIVE' ? keys.data.ENC : null;
+  const activeKeys = [keys.data?.ENC, keys.data?.SIGN].filter((k) => k?.status === 'ACTIVE');
+  const activeEncKey = activeKeys.find((k) => k.purpose === 'ENC') ?? null;
 
   async function confirmRevokeDevice() {
     if (!revokeTarget || revoking) return;
@@ -62,15 +77,7 @@ export default function AccountDevices() {
         {(overview) => <DocumentRecovery key={user.id} userId={user.id} overview={overview} reload={keys.reload} />}
       </Async>
 
-      <section className="card gap-t-lg">
-        <h2 className="gap-b-md">Staff profile</h2>
-        <dl className="kv-list">
-          <div className="kv"><dt>Name</dt><dd>{user.name}</dd></div>
-          <div className="kv"><dt>Hospital email</dt><dd>{user.email}</dd></div>
-          {user.staffId && <div className="kv"><dt>Staff ID</dt><dd className="mono">{user.staffId}</dd></div>}
-          <div className="kv"><dt>Department</dt><dd>{user.department || 'Clinical staff'}</dd></div>
-        </dl>
-      </section>
+      <ProfileCard backupUsesPassword={activeKeys.length > 0 && !activeKeys.some((k) => k.backupFormat === PASSPHRASE_BACKUP)} />
 
       <section className="worklist-panel gap-t-lg" aria-label="Registered workstations">
         <div className="worklist-bar worklist-bar--between">

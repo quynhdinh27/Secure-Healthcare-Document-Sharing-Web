@@ -161,6 +161,67 @@ test('admin password reset requires reauthentication and CSRF, then invalidates 
   assert.equal(event.details, null);
 });
 
+test('a user changes their own password, keeps this session and closes the others', async () => {
+  const auditRepository = createInMemoryAuditRepository();
+  const request = createAppFetch(createApp({
+    seedUsers: [staff, admin], auditService: createAuditService({ auditRepository }),
+  }));
+  const path = '/api/v1/auth/change-password';
+  const newPassword = 'ReplacementPassword1';
+  const body = { currentPassword: staff.password, newPassword };
+  assert.equal((await browser(request).call(path, 'POST', body)).status, 401);
+
+  const current = browser(request);
+  const other = browser(request);
+  const colleague = browser(request);
+  for (const [client, user] of [[current, staff], [other, staff], [colleague, admin]]) {
+    assert.equal((await client.login(user)).status, 200);
+  }
+  assert.equal((await current.call(path, 'POST', body, false)).body.code, 'CSRF_INVALID');
+  for (const invalid of [
+    [], {}, { newPassword }, { currentPassword: staff.password }, { ...body, currentPassword: 5 },
+    { ...body, newPassword: 'short' }, { ...body, newPassword: 'x'.repeat(129) }, { ...body, newPassword: staff.password },
+  ]) {
+    assert.equal((await current.call(path, 'POST', invalid)).body.code, 'VALIDATION_ERROR');
+  }
+  const wrong = await current.call(path, 'POST', { ...body, currentPassword: 'WrongPassword1' });
+  assert.deepEqual([wrong.status, wrong.body.code], [401, 'INVALID_CREDENTIALS']);
+  for (const client of [current, other]) assert.equal((await client.call(meUrl)).status, 200);
+
+  const changed = await current.call(path, 'POST', body);
+  assert.deepEqual([changed.status, changed.body], [200, { changed: true }]);
+  assert.equal((await current.call(meUrl)).status, 200);
+  assert.equal((await other.call(meUrl)).status, 401);
+  assert.equal((await colleague.call(meUrl)).status, 200);
+  assert.equal((await browser(request).login(staff)).body.code, 'INVALID_CREDENTIALS');
+  assert.equal((await browser(request).login({ ...staff, password: newPassword })).status, 200);
+
+  // Administrators use the same route for their own account.
+  assert.equal((await colleague.call(path, 'POST', { currentPassword: admin.password, newPassword })).status, 200);
+
+  const events = (await auditRepository.query({ actorId: staff.userId }))
+    .filter((event) => event.actionType === 'ACCOUNT_PASSWORD_CHANGE');
+  assert.deepEqual(events.map((event) => event.result).sort(), ['FAILURE', 'SUCCESS']);
+  assert.ok(!JSON.stringify(events).includes('Password1'));
+});
+
+test('a password change that raced with an admin reset leaves the reset password in place', async () => {
+  const userRepository = createInMemoryUserRepository({ seedUsers: [staff, admin] });
+  const sessionRepository = createInMemorySessionRepository({ userRepository });
+  const auditService = createAuditService({ auditRepository: createInMemoryAuditRepository() });
+  const auth = createAuthService({ userRepository, sessionRepository, auditService });
+  const users = createUserService({ userRepository, sessionRepository, auditService });
+  const change = userRepository.changePassword;
+  userRepository.changePassword = async (input) => {
+    await users.resetAdminUserPassword({ actorId: '2', userId: '1', newPassword: 'ResetPassword1' });
+    return change(input);
+  };
+  await assert.rejects(auth.changePassword({
+    userId: '1', sessionId: 's', currentPassword: staff.password, newPassword: 'ReplacementPassword1',
+  }), { code: 'UNAUTHENTICATED' });
+  await auth.login({ ...staff, password: 'ResetPassword1', csrfToken: 'csrf' });
+});
+
 test('a shared workstation keeps both account registrations and revokes only the chosen account device', async () => {
   const request = createAppFetch(createApp({ seedUsers: [staff, admin] }));
   const workstation = browser(request);

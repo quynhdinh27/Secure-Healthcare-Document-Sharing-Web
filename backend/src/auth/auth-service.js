@@ -1,11 +1,12 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { createAttemptLimiter } = require('./attempt-limiter');
-const { DUMMY_PASSWORD_HASH, verifyPassword } = require('./password');
+const { DUMMY_PASSWORD_HASH, hashPassword, validatePasswordPolicy, verifyPassword } = require('./password');
 const {
   accountDisabled,
   invalidCredentials,
   tooManyAttempts,
   unauthenticated,
+  validationError,
 } = require('./auth-errors');
 
 function sha256Hex(value) {
@@ -39,6 +40,30 @@ function createAuthService({
   lastSeenThrottleMs = 60_000,
   attemptLimiter = createAttemptLimiter(),
 }) {
+  // Checks the password of a signed-in user. Every place that asks for it shares one failure count.
+  async function confirmPassword({ userId, sessionId, password, clippedIp, actionType }) {
+    const attemptKey = `reauth|${clippedIp}|${userId}`;
+    const user = await userRepository.findByIdWithAuth(userId);
+    const blocked = attemptLimiter.isBlocked(attemptKey);
+    const passwordValid = !blocked && await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+
+    if (!user || user.accountStatus !== 'ACTIVE' || !user.passwordHash || !passwordValid) {
+      if (!blocked) attemptLimiter.recordFailure(attemptKey);
+      await auditService.record({
+        actorId: userId,
+        actionType,
+        targetType: 'USER_SESSION',
+        targetId: sessionId,
+        result: 'FAILURE',
+        details: { reason: blocked ? 'TOO_MANY_ATTEMPTS' : 'INVALID_CREDENTIALS' },
+        ipAddress: clippedIp,
+      });
+      throw blocked ? tooManyAttempts() : invalidCredentials();
+    }
+    attemptLimiter.clear(attemptKey);
+    return user;
+  }
+
   return {
     sessionTtlMs,
     reauthTtlMs,
@@ -210,25 +235,7 @@ function createAuthService({
 
     async reauthenticate({ userId, sessionId, password, ipAddress = null }) {
       const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
-      const attemptKey = `reauth|${clippedIp}|${userId}`;
-      const user = await userRepository.findByIdWithAuth(userId);
-      const blocked = attemptLimiter.isBlocked(attemptKey);
-      const passwordValid = !blocked && await verifyPassword(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
-
-      if (!user || user.accountStatus !== 'ACTIVE' || !user.passwordHash || !passwordValid) {
-        if (!blocked) attemptLimiter.recordFailure(attemptKey);
-        await auditService.record({
-          actorId: userId,
-          actionType: 'AUTH_REAUTHENTICATE',
-          targetType: 'USER_SESSION',
-          targetId: sessionId,
-          result: 'FAILURE',
-          details: { reason: blocked ? 'TOO_MANY_ATTEMPTS' : 'INVALID_CREDENTIALS' },
-          ipAddress: clippedIp,
-        });
-        throw blocked ? tooManyAttempts() : invalidCredentials();
-      }
-      attemptLimiter.clear(attemptKey);
+      await confirmPassword({ userId, sessionId, password, clippedIp, actionType: 'AUTH_REAUTHENTICATE' });
 
       const updated = await sessionRepository.updateReauthenticatedAt(sessionId);
       if (!updated?.reauthenticatedAt) {
@@ -250,6 +257,39 @@ function createAuthService({
         reauthenticatedAt: updated.reauthenticatedAt,
         reauthExpiresAt,
       };
+    },
+
+    // Keeps the session that made the change, so its unlocked document keys stay usable.
+    async changePassword({ userId, sessionId, currentPassword, newPassword, ipAddress = null }) {
+      if (!validatePasswordPolicy(newPassword)) {
+        throw validationError('newPassword must be a string between 8 and 128 characters.');
+      }
+      if (newPassword === currentPassword) {
+        throw validationError('The new password must be different from the current password.');
+      }
+      const clippedIp = ipAddress == null ? null : String(ipAddress).slice(0, 45);
+      const actionType = 'ACCOUNT_PASSWORD_CHANGE';
+      const user = await confirmPassword({
+        userId, sessionId, password: currentPassword, clippedIp, actionType,
+      });
+      const changed = await userRepository.changePassword({
+        userId,
+        sessionId,
+        expectedPasswordHash: user.passwordHash,
+        passwordHash: await hashPassword(newPassword),
+        revokeUserSessions: sessionRepository.revokeUserSessions,
+        recordAudit: (connection) => auditService.record({
+          actorId: userId,
+          actionType,
+          targetType: 'USER',
+          targetId: userId,
+          result: 'SUCCESS',
+          ipAddress: clippedIp,
+        }, connection),
+      });
+      // The account was reset or disabled while the new password was being hashed.
+      if (changed.code) throw unauthenticated();
+      return { changed: true };
     },
 
     verifyFolderDeletionReauth(request) {
