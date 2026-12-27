@@ -64,7 +64,7 @@ Mười bảng đối chiếu gồm `User`, `Department`, `User_Key`, `Folder_Me
 | --- | --- | --- |
 | Đóng gói | Docker gặp lỗi DNS khi tải image Node. Chuyển tiếp cổng Docker cho MySQL cũng bị ngắt nên dùng Node trên Linux và MySQL trong container với `network_mode: host` giới hạn ở loopback. | Kiểm tra lại trên máy đích với mạng riêng giữa API và database. Đóng gói đủ frontend, backend, migration và `shared/kmdm` từ phiên bản mã nguồn nhóm đã chốt. |
 | Địa chỉ và phiên | Máy chủ chỉ nhận địa chỉ local đã định. | Dùng tên miền HTTPS, cấu hình host, origin và cookie tương ứng. Kiểm thử lại đăng nhập, khôi phục khóa trên origin mới, chia sẻ và tải tệp. |
-| Lưu trữ | [Backend](../../backend/src/config.js) hiện chỉ hỗ trợ `STORAGE_DRIVER=local`. Database, tệp và bản sao lưu cùng nằm trên máy này. | Tách MySQL khỏi vòng đời ứng dụng, cấp ổ đĩa bền vững cho tệp hoặc bổ sung bộ kết nối kho đối tượng. Sao lưu độc lập ngoài máy, diễn tập khôi phục và theo dõi dung lượng. |
+| Lưu trữ | Bản này dùng `STORAGE_DRIVER=local`. Database, tệp và bản sao lưu cùng nằm trên máy này. | Dùng `STORAGE_DRIVER=s3` cho tệp như [bản AWS](../../infra/aws/README.md#lưu-trữ-theo-proposal). Tách MySQL khỏi vòng đời ứng dụng. Sao lưu độc lập ngoài máy, diễn tập khôi phục và theo dõi dung lượng. |
 | Vận hành | Web phụ thuộc phiên người dùng và Docker trên máy. Bản sao lưu được tạo theo yêu cầu. | Quản lý bí mật và tài khoản riêng cho môi trường đích, giám sát dịch vụ, lên lịch sao lưu và thử phương án quay lui khi migration lỗi. |
 
 Các kết quả trên chỉ xác nhận môi trường thử với dữ liệu mẫu. Chưa thử tải đồng thời của nhiều người dùng hay triển khai công khai.

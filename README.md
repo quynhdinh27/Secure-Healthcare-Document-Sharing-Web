@@ -4,7 +4,7 @@
 
 **MedKey trên máy cá nhân.** Chạy `npm run deploy:local` từ thư mục gốc trên Linux để mở bản build tại [127.0.0.1:4180](http://127.0.0.1:4180). Bản này dùng API thật và MySQL riêng với dữ liệu mẫu. Xem [tài khoản, cách sao lưu và kết quả kiểm thử triển khai](docs/medkey/DEPLOY.md).
 
-**MedKey trên AWS.** Xem [hướng dẫn vận hành bằng Terraform](infra/aws/README.md) để lấy URL, kiểm tra dịch vụ, bật hoặc tắt EC2 và sao lưu dữ liệu demo trên AWS Mumbai.
+**MedKey trên AWS.** Xem [hướng dẫn vận hành bằng Terraform](infra/aws/README.md) để lấy URL, kiểm tra dịch vụ, bật hoặc tắt EC2 và sao lưu dữ liệu demo trên AWS Mumbai. EC2 chạy ứng dụng và MySQL, [S3 riêng tư lưu tệp đã mã hóa](infra/aws/README.md#lưu-trữ-theo-proposal).
 
 **MedKey · KMDM.** Mở [báo cáo kỹ thuật và ảnh kiểm thử](docs/medkey/KMDM.md) để đối chiếu quyền Owner, Editor, Viewer và cách khôi phục khóa. Xem [module trong Express](backend/src/kmdm/index.js) và [bảng quyền chung cho backend, giao diện và mock](shared/kmdm/folder-role-permissions.mjs). Khi đóng gói máy chủ, giữ `shared/` cùng cấp với `backend/`. Đã thử với Node.js 24.14.0.
 
@@ -80,7 +80,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 
 | Lệnh | Mô tả |
 |---|---|
-| `npm --prefix backend test` | **149 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
+| `npm --prefix backend test` | **157 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
 | `npm run test:crypto` | **7 bài test** WebCrypto primitives (`AES-256-GCM`, `RSA-OAEP-3072`, `ECDSA P-256`, `Argon2id`) |
 | `npm run test:e2e` | **184 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
 | `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |
@@ -94,8 +94,7 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 
 - [Bảng bằng chứng theo chức năng](docs/medkey/FUNCTION-EVIDENCE.md) đối chiếu **69 API nghiệp vụ và 2 đường dẫn kiểm tra sức khỏe** với mã FE, Express, MySQL và các bộ test. Số khai báo không đo tỷ lệ đã thử trên MySQL.
 - [Hợp đồng KMDM](docs/medkey/KMDM-CONTRACT.md) giải thích khóa theo phiên, khôi phục v1/v2, dữ liệu ký, quyền qua từng lần tham gia hồ sơ, cách kiểm tra người nhận khi tải lên và xoay khóa.
-- **Hạng mục hạ tầng đám mây ngoài phạm vi local:**
-  - Lưu trữ đám mây `S3` (môi trường local sử dụng `STORAGE_DRIVER=local` tại `backend/data/objects/`).
+- **Kho tệp mã hóa:** Trên AWS dùng S3 (`STORAGE_DRIVER=s3`). Môi trường local dùng `STORAGE_DRIVER=local` tại `backend/data/objects/`.
 - **Tài liệu chi tiết:**
   - Hướng dẫn riêng cho Backend: [backend/README.md](backend/README.md)
   - Ghi chú thiết kế, thay đổi so với ERD và nhật ký bàn giao PR: [takenote.md](takenote.md)

@@ -153,4 +153,4 @@ Phần này ghi nhận các hạng mục đã được triển khai để nối 
 
 ### 6.3 Hạng mục hạ tầng đám mây ngoài phạm vi Local
 
-1. **Lưu trữ đám mây `S3` / AWS KMS:** Ở môi trường local, toàn bộ `61/61` endpoint vận hành đầy đủ với `STORAGE_DRIVER=local` tại `backend/data/objects/` kèm hàng đợi dọn dẹp an toàn (`Pending_Object_Deletion` & `Folder_Deletion_Retry`). Việc kết nối bucket `S3` thực tế thuộc giai đoạn triển khai hạ tầng đám mây.
+1. **Lưu trữ đám mây `S3`:** Đã có trên AWS với `STORAGE_DRIVER=s3` ([cách thực hiện](infra/aws/README.md#lưu-trữ-theo-proposal)). Môi trường local vẫn dùng `STORAGE_DRIVER=local` tại `backend/data/objects/`. Cả hai dùng chung hàng đợi dọn dẹp (`Pending_Object_Deletion` & `Folder_Deletion_Retry`). Không dùng AWS KMS, đúng theo proposal.
