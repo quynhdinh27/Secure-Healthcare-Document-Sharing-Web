@@ -66,6 +66,7 @@ JS
 ln -sfn "$release" /opt/medkey/next
 mv -Tf /opt/medkey/next /opt/medkey/current
 install -m 644 deploy/aws/medkey{.service,-backup.service,-backup.timer} /etc/systemd/system/
+install -m 644 deploy/aws/apt-auto-reboot.conf /etc/apt/apt.conf.d/52medkey-auto-reboot
 sed "s/__IP__/$ip/g" deploy/aws/nginx.conf.in >/etc/nginx/sites-available/medkey
 nginx -t
 systemctl daemon-reload

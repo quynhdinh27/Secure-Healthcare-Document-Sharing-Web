@@ -23,7 +23,7 @@ mkdir "$tmp/source"
 git -C "$root" archive "$rev" | tar -x -C "$tmp/source"
 cd "$tmp/source"
 grep -q S3_BUCKET backend/src/config.js || { echo 'This revision is older than the S3 support in the source.' >&2; exit 1; }
-runtime=(install.sh backup.sh nightly-backup.sh upload-backup.cjs server.cjs medkey.service medkey-backup.service medkey-backup.timer nginx.conf.in)
+runtime=(install.sh backup.sh nightly-backup.sh upload-backup.cjs server.cjs medkey.service medkey-backup.service medkey-backup.timer apt-auto-reboot.conf nginx.conf.in)
 npm ci --include=dev --no-audit --no-fund --prefer-offline
 npm --prefix backend ci --omit=dev --no-audit --no-fund --prefer-offline
 VITE_USE_MOCK=false VITE_API_BASE=/api/v1 VITE_PUBLIC_ORIGIN="https://$ip" npm run build

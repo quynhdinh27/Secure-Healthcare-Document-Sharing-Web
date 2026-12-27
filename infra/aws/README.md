@@ -57,6 +57,13 @@ Chủ tài khoản theo dõi số dư và hạn credit trong Billing. Cấu hìn
 - Khi chuyển máy, nhận riêng hai tệp `infra/aws/terraform.tfvars` và `infra/aws/medkey.backend.hcl` từ người quản lý. Tệp đầu chứa `project_account_id`, `subnet_id`, `ami_id`, `ssh_public_key`, `ssh_cidr` và `power_state`. Tệp sau chỉ định `bucket = "medkey-tfstate-<project-account-id>-ap-south-1"`. Giữ nguyên backend đang dùng. Bộ lệnh trên giả định bucket đã được tạo và state đã được chuyển lên S3.
 - Nếu mạng của người vận hành thay đổi, cập nhật `ssh_cidr` sang địa chỉ công cộng mới kèm `/32`, xem plan và chỉ áp dụng thay đổi rule SSH dự kiến. Thay `ssh_public_key` trong tfvars không đổi `authorized_keys` trên máy hiện có. Giữ khóa SSH riêng, khóa riêng CA, mật khẩu, tệp plan và state ngoài Git.
 
+## Tự phục hồi, cập nhật và giới hạn truy cập
+
+- **Máy treo.** [monitoring.tf](monitoring.tf) khởi động lại EC2 khi kiểm tra hệ điều hành lỗi 3 phút liên tiếp. Máy đang dừng không bị bật lại.
+- **Bản vá bảo mật.** Ubuntu tự cài hằng ngày. Khi bản vá cần khởi động lại, máy tự làm lúc 02:30 giờ Việt Nam theo [cấu hình này](../../deploy/aws/apt-auto-reboot.conf). Trang web ngắt khoảng một phút.
+- **Chi phí.** Budget `medkey-monthly` hiện chi phí trước credit so với mức 25 USD/tháng trong Billing. Chưa có email nhận cảnh báo. Thêm người nhận bằng khối `notification` trong [monitoring.tf](monitoring.tf).
+- **Dùng chung wifi.** Nginx giới hạn theo địa chỉ IP công cộng, nên cả lớp dùng chung một mức. Mức trong [nginx.conf.in](../../deploy/aws/nginx.conf.in) đã thử với 40 người đăng nhập và mở tài liệu trong 10 giây. Việc đoán mật khẩu được chặn riêng theo từng tài khoản trong API.
+
 ## Sao lưu và cập nhật ứng dụng
 
 Các lệnh sau dành cho máy vận hành Linux có khóa SSH và `known_hosts` đã xác minh. Biến `ops` trỏ tới thư mục riêng có `sshkey`, `known_hosts` và `MedKey-login.txt`. Đặt thủ công biến này nếu máy có nhiều thư mục triển khai.
