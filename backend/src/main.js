@@ -4,7 +4,7 @@ const { devHeaderAuth } = require('./auth/dev-header-auth');
 const { loadConfig, loadDotEnv } = require('./config');
 const { createMysqlKeyDirectory, createSigningCertificateAuthority } = require('./kmdm');
 const { createApp } = require('./server');
-const { createLocalObjectStorage } = require('./storage/local-object-storage');
+const { createObjectStorage } = require('./storage');
 
 function createPool(db) {
   return mysql.createPool({
@@ -15,7 +15,7 @@ function createPool(db) {
   });
 }
 
-function buildApp({ config, pool }) {
+function buildApp({ config, pool, objectStorage = createObjectStorage(config.storage) }) {
   const isDevAuth = config.authMode === 'dev';
   if (!isDevAuth && config.authMode !== 'session') {
     throw new Error(`Unsupported AUTH_MODE: ${config.authMode}`);
@@ -29,7 +29,7 @@ function buildApp({ config, pool }) {
     authenticate: isDevAuth ? devHeaderAuth : undefined,
     mysqlPool: pool,
     keyDirectory: createMysqlKeyDirectory(),
-    objectStorage: createLocalObjectStorage({ rootDir: config.storage.dir }),
+    objectStorage,
     maxUploadBytes: config.maxUploadBytes,
     uploadContextTtlSeconds: config.uploadContextTtlSeconds,
     cookieSecure: config.cookieSecure,

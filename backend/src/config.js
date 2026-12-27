@@ -26,18 +26,29 @@ function readBoolean(env, name, fallback) {
   throw new Error(`${name} must be 'true' or 'false'`);
 }
 
+function readStorage(env) {
+  const driver = env.STORAGE_DRIVER || 'local';
+  if (driver === 'local') {
+    return { driver, dir: path.resolve(backendDir, env.STORAGE_DIR || 'data/objects') };
+  }
+  if (driver !== 's3') throw new Error('STORAGE_DRIVER must be one of: local, s3');
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(env.S3_BUCKET ?? '')) {
+    throw new Error('S3_BUCKET is required when STORAGE_DRIVER=s3');
+  }
+  if (!/^[a-z]{2}(-[a-z]+)+-[0-9]$/.test(env.AWS_REGION ?? '')) {
+    throw new Error('AWS_REGION is required when STORAGE_DRIVER=s3');
+  }
+  return { driver, bucket: env.S3_BUCKET, region: env.AWS_REGION };
+}
+
 function loadConfig(env = process.env) {
   const nodeEnv = env.NODE_ENV || 'development';
   const authMode = env.AUTH_MODE || 'session';
-  const storageDriver = env.STORAGE_DRIVER || 'local';
   if (authMode !== 'session' && authMode !== 'dev') {
     throw new Error('AUTH_MODE must be one of: session, dev');
   }
   if (authMode === 'dev' && nodeEnv === 'production') {
     throw new Error('AUTH_MODE=dev is not allowed when NODE_ENV=production');
-  }
-  if (storageDriver !== 'local') {
-    throw new Error('STORAGE_DRIVER must be one of: local');
   }
   if (!env.DB_PASSWORD) {
     throw new Error('DB_PASSWORD is required');
@@ -58,10 +69,7 @@ function loadConfig(env = process.env) {
       password: env.DB_PASSWORD,
       database: env.DB_NAME || 'medshare',
     }),
-    storage: Object.freeze({
-      driver: storageDriver,
-      dir: path.resolve(backendDir, env.STORAGE_DIR || 'data/objects'),
-    }),
+    storage: Object.freeze(readStorage(env)),
     maxUploadBytes: readInteger(env, 'MAX_UPLOAD_MB', 25, 1, 1024) * 1024 * 1024,
     uploadContextTtlSeconds: readInteger(env, 'UPLOAD_CONTEXT_TTL_SECONDS', 600, 60, 3600),
   });

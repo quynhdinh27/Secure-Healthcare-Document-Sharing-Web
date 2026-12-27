@@ -1,20 +1,15 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-
-const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const OBJECT_KEY = new RegExp(`^${UUID}/${UUID}$`);
+const { assertObjectKey } = require('./object-key');
 
 // Development storage driver: one file per ciphertext object under rootDir.
-// The same put/get/delete interface will be implemented for S3 later.
+// s3-object-storage.js implements the same put/get/delete/probe interface.
 function createLocalObjectStorage({ rootDir }) {
   const root = path.resolve(rootDir);
 
   function resolveKey(key) {
-    if (typeof key !== 'string' || !OBJECT_KEY.test(key)) {
-      throw Object.assign(new Error('Invalid object key'), { code: 'INVALID_OBJECT_KEY' });
-    }
-    return path.join(root, ...key.split('/'));
+    return path.join(root, ...assertObjectKey(key).split('/'));
   }
 
   return {
@@ -35,6 +30,20 @@ function createLocalObjectStorage({ rootDir }) {
     },
     async delete(key) {
       await fs.rm(resolveKey(key), { force: true });
+    },
+    async probe() {
+      // The deployment must supply this directory. Never create a missing mount.
+      const probe = path.join(root, `.medkey-ready-${randomUUID()}`);
+      const handle = await fs.open(probe, 'wx', 0o600);
+      try {
+        await handle.writeFile('ok');
+      } finally {
+        try {
+          await handle.close();
+        } finally {
+          await fs.unlink(probe);
+        }
+      }
     },
   };
 }

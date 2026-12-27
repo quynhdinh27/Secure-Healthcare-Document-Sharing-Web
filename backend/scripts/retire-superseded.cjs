@@ -1,7 +1,7 @@
 // One-time backfill for rotations completed before superseded payloads were queued.
 // Run without flags first. Only --apply changes the DB. The worker owns file deletion.
 const { loadConfig, loadDotEnv } = require('../src/config');
-const { createLocalObjectStorage } = require('../src/storage/local-object-storage');
+const { createObjectStorage } = require('../src/storage');
 const { resolveRecipients, matchesRecipientSnapshot } = require('../src/kmdm/folder-recipients');
 const { sha256Hex, verifyDocumentUpload } = require('../src/kmdm/verify-document-manifest');
 const { readFolderState } = require('../src/kmdm/session-coordinator');
@@ -117,7 +117,7 @@ async function main() {
   const { db, storage } = loadConfig();
   const connection = await require('mysql2/promise').createConnection(db);
   try {
-    const store = createLocalObjectStorage({ rootDir: storage.dir });
+    const store = createObjectStorage(storage);
     console.log(await retireSuperseded(connection, store, { apply: flags.includes('--apply') }));
   } finally {
     await connection.end();
