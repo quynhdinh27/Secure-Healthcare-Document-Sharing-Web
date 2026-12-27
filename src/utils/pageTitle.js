@@ -9,7 +9,7 @@ const TITLES = [
   [/^\/folders\/[^/]+\/documents\/[^/]+$/, 'Document'],
   [/^\/folders\/[^/]+(\/members)?$/, 'Treatment folder'],
   [/^\/history$/, 'History'],
-  [/^\/account$/, 'Account & workstations'],
+  [/^\/account$/, 'Account'],
   [/^\/admin\/overview$/, 'Administration'],
   [/^\/admin\/accounts$/, 'Accounts'],
   [/^\/admin\/accounts\/[^/]+$/, 'Account details'],

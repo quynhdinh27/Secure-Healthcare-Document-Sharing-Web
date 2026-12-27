@@ -56,7 +56,7 @@ resource "aws_key_pair" "operator" {
 }
 resource "aws_instance" "medkey" {
   ami                    = var.ami_id
-  instance_type          = "t3.small"
+  instance_type          = "c7i-flex.large" # 2 vCPU, 4 GB. One of the types the AWS Free Plan allows.
   subnet_id              = data.aws_subnet.selected.id
   key_name               = aws_key_pair.operator.key_name
   vpc_security_group_ids = [aws_security_group.web.id]
@@ -68,7 +68,6 @@ resource "aws_instance" "medkey" {
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
-  credit_specification { cpu_credits = "standard" }
   root_block_device {
     volume_size           = 20
     volume_type           = "gp3"

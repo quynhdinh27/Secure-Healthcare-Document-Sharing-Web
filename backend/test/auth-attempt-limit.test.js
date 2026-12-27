@@ -25,7 +25,10 @@ async function fixture(options) {
   });
   const login = (password, ipAddress = '1.1.1.1', email = user.email) => service.login({ email, password, csrfToken: 'x', ipAddress });
   const reauthenticate = (password) => service.reauthenticate({ userId: '7', sessionId: 's', password, ipAddress: '1.1.1.1' });
-  return { audit, clock, login, reauthenticate };
+  const changePassword = (currentPassword) => service.changePassword({
+    userId: '7', sessionId: 's', currentPassword, newPassword: 'AnotherPassword1!', ipAddress: '1.1.1.1',
+  });
+  return { audit, changePassword, clock, login, reauthenticate };
 }
 const wrong = { status: 401, code: 'INVALID_CREDENTIALS' };
 const blocked = { status: 429, code: 'TOO_MANY_ATTEMPTS' };
@@ -61,6 +64,14 @@ test('password confirmation inside a session is limited separately', async () =>
   for (let i = 0; i < 3; i += 1) await assert.rejects(reauthenticate('nope'), wrong);
   await assert.rejects(reauthenticate('CorrectPassword1!'), blocked);
   await login('CorrectPassword1!');
+});
+
+test('changing a password shares the confirmation limit', async () => {
+  const { changePassword, reauthenticate } = await fixture();
+  await assert.rejects(reauthenticate('nope'), wrong);
+  for (let i = 0; i < 2; i += 1) await assert.rejects(changePassword('nope'), wrong);
+  await assert.rejects(changePassword('CorrectPassword1!'), blocked);
+  await assert.rejects(reauthenticate('CorrectPassword1!'), blocked);
 });
 
 test('the limiter stays bounded when many addresses fail', () => {

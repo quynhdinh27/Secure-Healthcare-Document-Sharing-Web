@@ -145,6 +145,22 @@ function createInMemoryUserRepository({ seedUsers = [], seedDepartments = null, 
       });
     },
 
+    async changePassword({ userId, sessionId, expectedPasswordHash, passwordHash, revokeUserSessions, recordAudit }) {
+      await ensureSeeded();
+      return withLock(async () => {
+        const record = usersById.get(String(userId));
+        if (record?.accountStatus !== 'ACTIVE' || record.passwordHash !== expectedPasswordHash) {
+          return { code: 'PASSWORD_ALREADY_CHANGED' };
+        }
+        await recordAudit?.();
+        await (revokeUserSessions ?? revokeHook)?.(record.userId, 'PASSWORD_CHANGED', sessionId);
+        record.passwordHash = passwordHash;
+        record.updatedBy = record.userId;
+        record.updatedAt = new Date().toISOString();
+        return { changed: true };
+      });
+    },
+
     async findByEmailWithAuth(email) {
       await ensureSeeded();
       const normalized = String(email).trim().toLowerCase();

@@ -13,7 +13,7 @@ Rà soát và kiểm thử ngày 12–14/12/2026 · React, Express, MySQL 8 · D
 ## Cập nhật ngày 14/12/2026
 
 - [Khóa theo tab, hợp đồng chữ ký và kiểm tra người nhận](KMDM-CONTRACT.md) mô tả bản đang chạy. Tài khoản mới dùng cụm từ riêng từ lần thiết lập đầu tiên. Tài khoản cũ vẫn mở được bản sao v1.
-- [Bằng chứng từng chức năng](FUNCTION-EVIDENCE.md) nối 69 API nghiệp vụ và 2 kiểm tra sức khỏe với mã nguồn và bộ test liên quan.
+- [Bằng chứng từng chức năng](FUNCTION-EVIDENCE.md) nối 70 API nghiệp vụ và 2 kiểm tra sức khỏe với mã nguồn và bộ test liên quan.
 
 ### Chứng chỉ ký của Owner
 

@@ -25,7 +25,7 @@
 - **Phía máy chủ (`Express 5` + `MySQL 8`, migrations `000`–`024`):**
   - Quản lý phiên đăng nhập bằng cookie `HttpOnly`, kiểm tra `X-CSRF-Token` trên các thao tác ghi và yêu cầu xác thực lại mật khẩu (`Reauthentication`) cho các hành động nhạy cảm (thiết lập khóa, báo lộ khóa, thu hồi thiết bị, Admin cấp lại mật khẩu, xóa hồ sơ, retry xoay khóa).
   - Xác minh chữ ký `ECDSA` và cấu trúc `DEK_Envelope` ngay khi nhận upload/policy/commit.
-  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời (`upload-budget.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (lịch thử lại trong `Folder_Deletion_Operation` theo migration `022`).
+  - Quản lý danh bạ thiết bị trạm làm việc (`User_Device`), quy trình báo lộ khóa tự kích hoạt xoay khóa (`KEY_COMPROMISE` — migration `023`), hạn ngạch upload đồng thời của từng người (`upload-budget.js`), giới hạn tổng số tệp truyền cùng lúc để không cạn RAM (`transfer-gate.js`), hàng đợi xóa ciphertext an toàn (`Pending_Object_Deletion` — migration `021`) và tiến trình dọn dẹp hồ sơ nền (lịch thử lại trong `Folder_Deletion_Operation` theo migration `022`).
 
 ---
 
@@ -80,19 +80,21 @@ Giữ `VITE_USE_MOCK=true` trong `.env` và chạy `npm run dev`. IndexedDB gi�
 
 | Lệnh | Mô tả |
 |---|---|
-| `npm --prefix backend test` | **162 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
+| `npm --prefix backend test` | **171 bài test** triển khai local, unit, repository, auth/CSRF/reauth, RBAC, thiết bị trạm chung, báo lộ khóa (`KEY_COMPROMISE`), tự đổi mật khẩu, Admin reset mật khẩu, upload manifest, rotation review lease/retry và cleanup worker |
 | `npm run test:crypto` | **7 bài test** WebCrypto primitives (`AES-256-GCM`, `RSA-OAEP-3072`, `ECDSA P-256`, `Argon2id`) |
-| `npm run test:e2e` | **184 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, admin reset password, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
-| `npm run test:integration` | **3 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |
+| `npm run test:e2e` | **186 bước kiểm thử** luồng UI + E2EE trọn vòng đời (enrollment, resume/recovery, devices, compromise, đổi và reset mật khẩu, phân quyền hồ sơ, kiểm tra người nhận, upload, rotation, revoke, audit) |
+| `npm run test:integration` | **4 cụm kiểm thử tích hợp FE ↔ Express** (normalizers, chữ ký byte-for-byte FE/BE, `authEpoch` hủy request cũ khi đổi phiên) |
 | `npm test` | Chạy liên tiếp `test:crypto` + `test:e2e` + `test:integration` |
 | `npm run evidence:check` | Đối chiếu các API và số dòng của từng hàm trong bảng tra với mã hiện tại. Dùng `npm run evidence` để tạo lại sau khi cập nhật. |
 | `npm run build` | Đóng gói bản production frontend qua Vite (kèm bộ font biến thiên tự host `Mona Sans Variable` & `Geist Mono Variable` trong `public/fonts/`) |
+
+GitHub Actions [chạy các lệnh trên](.github/workflows/test.yml), `npm audit` và `terraform validate` cho mỗi pull request và mỗi lần `main` thay đổi.
 
 ---
 
 ## 4. Phạm vi tính năng & Tài liệu tham chiếu
 
-- [Bảng bằng chứng theo chức năng](docs/medkey/FUNCTION-EVIDENCE.md) đối chiếu **69 API nghiệp vụ và 2 đường dẫn kiểm tra sức khỏe** với mã FE, Express, MySQL và các bộ test. Số khai báo không đo tỷ lệ đã thử trên MySQL.
+- [Bảng bằng chứng theo chức năng](docs/medkey/FUNCTION-EVIDENCE.md) đối chiếu **70 API nghiệp vụ và 2 đường dẫn kiểm tra sức khỏe** với mã FE, Express, MySQL và các bộ test. Số khai báo không đo tỷ lệ đã thử trên MySQL.
 - [Hợp đồng KMDM](docs/medkey/KMDM-CONTRACT.md) giải thích khóa theo phiên, khôi phục v1/v2, dữ liệu ký, quyền qua từng lần tham gia hồ sơ, cách kiểm tra người nhận khi tải lên và xoay khóa.
 - **Kho tệp mã hóa:** Trên AWS dùng S3 (`STORAGE_DRIVER=s3`). Môi trường local dùng `STORAGE_DRIVER=local` tại `backend/data/objects/`.
 - **Tài liệu chi tiết:**

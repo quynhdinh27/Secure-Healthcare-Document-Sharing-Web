@@ -17,6 +17,7 @@ export const api = {
   reauthenticate: (password, opts = {}) => r('POST', '/auth/reauthenticate', {
     ...opts, body: { password },
   }),
+  changePassword: (body, opts = {}) => r('POST', '/auth/change-password', { ...opts, body }),
   searchStaff: (query) => list(r('GET', '/users', { query: { query } })),
   listDepartments: () => list(r('GET', '/departments'), 'departments'),
 

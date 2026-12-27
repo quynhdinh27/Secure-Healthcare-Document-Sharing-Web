@@ -6,7 +6,7 @@ const { createRotationRetryHandler, createRotationWorkRouter } = require('./rota
 function mountRotationRoutes(app, {
   mysqlPool, useMysqlFolders, keyDirectory, repository, canReadRotationSources,
   routeAuth, useDefaultAuth, defaultRequireCsrf, defaultRequireAdmin, activeStaffGuard, verifyReauth,
-  auditService, objectStorage, uploadBudget, maxUploadBytes,
+  auditService, objectStorage, uploadBudget, transferGate, maxUploadBytes,
 }) {
   const rotationRepository = useMysqlFolders
     ? createMysqlRotationRepository(mysqlPool, keyDirectory)
@@ -106,7 +106,7 @@ function mountRotationRoutes(app, {
   });
   if (rotationWork) {
     rotations.use('/:rotationId', createRotationWorkRouter({
-      repository: rotationWork, objectStorage, auditService, uploadBudget, maxUploadBytes,
+      repository: rotationWork, objectStorage, auditService, uploadBudget, transferGate, maxUploadBytes,
     }));
   }
   app.use('/api/v1/key-rotations', rotations);

@@ -39,7 +39,7 @@ resource "aws_s3_bucket_versioning" "app" {
 }
 
 resource "aws_s3_bucket_policy" "tls_only" {
-  for_each = aws_s3_bucket.app
+  for_each = merge(aws_s3_bucket.app, { state = aws_s3_bucket.state })
   bucket   = each.value.id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -52,7 +52,7 @@ resource "aws_s3_bucket_policy" "tls_only" {
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     }]
   })
-  depends_on = [aws_s3_bucket_public_access_block.app]
+  depends_on = [aws_s3_bucket_public_access_block.app, aws_s3_bucket_public_access_block.state]
 }
 
 # A document deleted in the app stays recoverable for 7 days, matching the

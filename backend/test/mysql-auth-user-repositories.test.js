@@ -236,6 +236,34 @@ test('MySQL password reset updates credentials, revokes sessions and audits in t
   assert.deepEqual(events, ['begin', 'lock user', 'rollback', 'release']);
 });
 
+test('MySQL password change matches the old hash and keeps only the current session', async () => {
+  const { createFakeMysql } = require('./helpers/fake-mysql');
+  const { pool, connection, events } = createFakeMysql((sql, args, calls) => {
+    if (sql.startsWith('UPDATE `User` SET password_hash')) {
+      assert.match(sql, /WHERE user_id = \? AND account_status = 'ACTIVE' AND password_hash = \?$/);
+      assert.deepEqual(args.slice(0, 3), ['new-hash', '7', '7']);
+      calls.push('update password');
+      return [{ affectedRows: args[3] === 'old-hash' ? 1 : 0 }];
+    }
+    assert.match(sql, /^UPDATE User_Session .* AND revoked_at IS NULL AND session_id <> \?$/);
+    assert.deepEqual(args, ['PASSWORD_CHANGED', '7', 'this-session']);
+    calls.push('revoke other sessions');
+    return [{ affectedRows: 2 }];
+  });
+  const repository = createMysqlUserRepository(pool);
+  const input = { userId: '7', sessionId: 'this-session', expectedPasswordHash: 'old-hash', passwordHash: 'new-hash' };
+  const recordAudit = (executor) => {
+    assert.equal(executor, connection);
+    events.push('audit');
+  };
+  assert.deepEqual(await repository.changePassword({ ...input, recordAudit }), { changed: true });
+  assert.deepEqual(events.splice(0), ['begin', 'update password', 'revoke other sessions', 'audit', 'commit', 'release']);
+  assert.deepEqual(await repository.changePassword({ ...input, expectedPasswordHash: 'replaced', recordAudit }), {
+    code: 'PASSWORD_ALREADY_CHANGED',
+  });
+  assert.deepEqual(events, ['begin', 'update password', 'rollback', 'release']);
+});
+
 test('migration 023 keeps the rotation policy FK indexed while allowing separate incidents', async () => {
   const sql = await fs.readFile(path.join(__dirname, '../migrations/023_complete_devices_compromise_and_sessions.sql'), 'utf8');
   const index = sql.indexOf('ADD KEY ix_folder_rotation_policy (folder_id, policy_version)');

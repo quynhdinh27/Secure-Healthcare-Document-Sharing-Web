@@ -271,6 +271,21 @@ function createMysqlUserRepository(pool) {
       });
     },
 
+    changePassword({ userId, sessionId, expectedPasswordHash, passwordHash, recordAudit }) {
+      return runTransaction(async (connection) => {
+        // Matching the old hash here stops a change that raced with an admin reset.
+        const [result] = await connection.execute(
+          `UPDATE \`User\` SET password_hash = ?, updated_by = ?, updated_at = UTC_TIMESTAMP()
+           WHERE user_id = ? AND account_status = 'ACTIVE' AND password_hash = ?`,
+          [passwordHash, userId, userId, expectedPasswordHash],
+        );
+        if (result.affectedRows !== 1) return { code: 'PASSWORD_ALREADY_CHANGED' };
+        await revokeMysqlUserSessions(connection, userId, 'PASSWORD_CHANGED', sessionId);
+        await recordAudit?.(connection);
+        return { changed: true };
+      });
+    },
+
     updateUser({ userId, fullName, departmentId, hasDepartmentId, accountType, actorId }) {
       return runTransaction(async (connection) => {
         const [existingRows] = await connection.execute(

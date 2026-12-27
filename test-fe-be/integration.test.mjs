@@ -645,3 +645,23 @@ test('Pinned authEpoch aborts stale requests after logout/login without sending 
   );
   assert.equal(unauthorizedCalls, 0);
 });
+
+test('A wrong current password keeps the user signed in, while an ended session signs them out', async (t) => {
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    setUnauthorizedHandler(() => {});
+  });
+  let signedOut = 0;
+  setUnauthorizedHandler(() => { signedOut += 1; });
+  for (const [code, expected] of [['INVALID_CREDENTIALS', 0], ['UNAUTHENTICATED', 1]]) {
+    globalThis.fetch = async (url) => (String(url).endsWith('/auth/csrf')
+      ? Response.json({ csrfToken: 'tok' })
+      : Response.json({ code }, { status: 401 }));
+    await assert.rejects(
+      apiRequest('POST', '/auth/change-password', { body: { currentPassword: 'a', newPassword: 'b' } }),
+      { status: 401, code },
+    );
+    assert.equal(signedOut, expected);
+  }
+});

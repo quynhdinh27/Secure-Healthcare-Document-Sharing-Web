@@ -67,4 +67,4 @@ Mười bảng đối chiếu gồm `User`, `Department`, `User_Key`, `Folder_Me
 | Lưu trữ | Bản này dùng `STORAGE_DRIVER=local`. Database, tệp và bản sao lưu cùng nằm trên máy này. | Dùng `STORAGE_DRIVER=s3` cho tệp như [bản AWS](../../infra/aws/README.md#lưu-trữ-theo-proposal). Tách MySQL khỏi vòng đời ứng dụng. Sao lưu độc lập ngoài máy, diễn tập khôi phục và theo dõi dung lượng. |
 | Vận hành | Web phụ thuộc phiên người dùng và Docker trên máy. Bản sao lưu được tạo theo yêu cầu. | Quản lý bí mật và tài khoản riêng cho môi trường đích, giám sát dịch vụ, lên lịch sao lưu và thử phương án quay lui khi migration lỗi. |
 
-Các kết quả trên chỉ xác nhận môi trường thử với dữ liệu mẫu. Chưa thử tải đồng thời của nhiều người dùng hay triển khai công khai.
+Các kết quả trên chỉ xác nhận môi trường thử với dữ liệu mẫu. Bản công khai trên AWS và kết quả thử nhiều người dùng cùng lúc nằm ở [hướng dẫn vận hành AWS](../../infra/aws/README.md).

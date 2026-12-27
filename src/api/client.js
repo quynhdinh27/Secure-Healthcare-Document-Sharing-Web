@@ -159,7 +159,7 @@ async function doFetch(method, path, { query, body, raw, headers: extra, signal,
   }
   const isCredentialOrBootstrapCheck = path.startsWith('/auth/login')
     || path === '/auth/me'
-    || (path.startsWith('/auth/reauthenticate') && err.code !== 'UNAUTHENTICATED');
+    || (['/auth/reauthenticate', '/auth/change-password'].includes(path) && err.code !== 'UNAUTHENTICATED');
   if (res.status === 401 && !isCredentialOrBootstrapCheck && !signal?.aborted && authEpoch === reqEpoch) {
     clearClientAuthState();
     onUnauthorized(sessionEndedMessage);

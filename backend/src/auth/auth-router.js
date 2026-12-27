@@ -108,6 +108,29 @@ function createAuthRouter({
     response.status(200).json(result);
   });
 
+  router.post('/change-password', authenticate, requireCsrf, express.json(), async function changePassword(request, response) {
+    if (!isPlainObject(request.body)) {
+      throw validationError('Request body must be a JSON object.');
+    }
+    const { currentPassword, newPassword } = request.body;
+    if (
+      typeof currentPassword !== 'string'
+      || currentPassword.length === 0
+      || currentPassword.length > MAX_LOGIN_PASSWORD_LENGTH
+    ) {
+      throw validationError('currentPassword is required.');
+    }
+
+    const result = await authService.changePassword({
+      userId: request.user.userId,
+      sessionId: request.user.sessionId,
+      currentPassword,
+      newPassword,
+      ipAddress: request.ip,
+    });
+    response.status(200).json(result);
+  });
+
   return router;
 }
 

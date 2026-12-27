@@ -236,6 +236,7 @@ export const EVENT_LABELS = {
   DEVICE_REGISTERED: 'Registered workstation',
   DEVICE_REVOKED: 'Revoked workstation',
   ACCOUNT_PASSWORD_RESET: 'Password reset',
+  ACCOUNT_PASSWORD_CHANGE: 'Changed own password',
   ACCOUNT_CREATED: 'Account created',
   ACCOUNT_UPDATED: 'Account updated',
   ACCOUNT_STATUS_CHANGED: 'Account status changed',

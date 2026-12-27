@@ -8,7 +8,7 @@ Ngày 12–14/12/2026 · Bản React hiện tại, Express chạy với `AUTH_MO
 
 ## Tình trạng KMDM
 
-**Cập nhật 14/12/2026.** Xem [hợp đồng chữ ký và khôi phục theo tab](KMDM-CONTRACT.md) cùng [bảng bằng chứng 69 API và 2 kiểm tra sức khỏe](FUNCTION-EVIDENCE.md). Tài khoản mới sử dụng cụm từ riêng ngay khi tạo khóa. Đăng xuất hoặc tải lại sẽ khóa quyền dùng khóa trong tab.
+**Cập nhật 14/12/2026.** Xem [hợp đồng chữ ký và khôi phục theo tab](KMDM-CONTRACT.md) cùng [bảng bằng chứng 70 API và 2 kiểm tra sức khỏe](FUNCTION-EVIDENCE.md). Tài khoản mới sử dụng cụm từ riêng ngay khi tạo khóa. Đăng xuất hoặc tải lại sẽ khóa quyền dùng khóa trong tab.
 
 **KMDM đã có [module riêng trong Express](../../backend/src/kmdm/index.js).** [Báo cáo và ảnh trình diễn](KMDM.md) mở đầu bằng ma trận quyền, ví dụ đổi Editor thành Viewer và bằng chứng HTTP 403 trên MySQL. [Bảng quyền](../../shared/kmdm/folder-role-permissions.mjs) dùng chung cho máy chủ, mock và giao diện.
 
@@ -76,6 +76,7 @@ Các đường dẫn API dùng tiền tố `/api/v1`. Nhóm có thể mở [danh
 | Chức năng | FE và API tiêu biểu | Bảng chính | Bằng chứng kiểm thử |
 | --- | --- | --- | --- |
 | Đăng nhập, quản lý phiên | [Login](../../src/pages/Login.jsx), `POST /auth/login` | `User`, `User_Session`, `Department` | [auth-routes](../../backend/test/auth-routes.test.js) |
+| Tự đổi mật khẩu | [ProfileCard](../../src/components/ProfileCard.jsx), `POST /auth/change-password` | `User`, `User_Session`, `Audit_Log` | [account-recovery](../../backend/test/account-recovery.test.js) |
 | Đăng ký, kích hoạt, backup khóa | [vault](../../src/services/vault.js), `/users/me/keys` | `User_Key`, `Audit_Log` | [key-enrollment](../../backend/test/key-enrollment.test.js) |
 | Khôi phục và thay cách bảo vệ bản sao | [DocumentRecovery](../../src/components/DocumentRecovery.jsx), `POST /users/me/keys/reprotect-backups` | `User_Session`, `User_Key`, `Audit_Log` | [kiểm thử ứng dụng](../../test-e2e/password-recovery.mjs), [kiểm thử backend](../../backend/test/key-backup-reprotection.test.js) |
 | Thiết bị và báo lộ khóa | [AccountDevices](../../src/pages/AccountDevices.jsx), `/users/me/devices`, `/users/me/keys/:id/compromise` | `User_Device`, `User_Session`, `User_Key`, `Folder_Rotation_Job` | [mysql-key-compromise](../../backend/test/mysql-key-compromise.test.js) |
@@ -108,4 +109,4 @@ Với MySQL có sẵn trên máy khác, chạy `npm --prefix backend run rename:
 
 **Bản local ngày 13/12/2026** chạy tại [127.0.0.1:4180](http://127.0.0.1:4180) với giao diện đã build, API thật và MySQL riêng. Đã thử phân quyền, ghi chú, thông báo, đọc lại tệp sau khi khởi động lại và khôi phục bản sao lưu vào database tạm.
 
-Xem [cách mở demo, kiểm thử và những việc còn lại khi chuyển lên cloud](DEPLOY.md). Chưa mở truy cập từ máy khác hoặc tạo tài nguyên cloud.
+Xem [cách mở demo, kiểm thử và những việc còn lại khi chuyển lên cloud](DEPLOY.md). Bản này chỉ mở được trên máy đã cài. Bản dùng chung chạy trên AWS từ ngày 27/12/2026, xem [hướng dẫn vận hành](../../infra/aws/README.md).

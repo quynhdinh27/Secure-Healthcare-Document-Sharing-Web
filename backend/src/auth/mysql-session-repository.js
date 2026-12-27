@@ -194,11 +194,11 @@ async function findDeviceByToken(connection, userId, tokenHash) {
   return device?.deviceId ?? null;
 }
 
-async function revokeMysqlUserSessions(connection, userId, reason) {
+async function revokeMysqlUserSessions(connection, userId, reason, keepSessionId = null) {
   const [result] = await connection.execute(`
     UPDATE User_Session SET revoked_at = UTC_TIMESTAMP(3), revoke_reason = ?
-    WHERE user_id = ? AND revoked_at IS NULL
-  `, [reason, userId]);
+    WHERE user_id = ? AND revoked_at IS NULL${keepSessionId ? ' AND session_id <> ?' : ''}
+  `, [reason, userId, ...(keepSessionId ? [keepSessionId] : [])]);
   return result?.affectedRows ?? 0;
 }
 

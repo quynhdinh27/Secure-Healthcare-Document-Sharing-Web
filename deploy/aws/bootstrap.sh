@@ -10,7 +10,7 @@ test ! -e /etc/nginx/sites-available/medkey
 test ! -e /usr/local/bin/node
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 cloud-init status --wait
-# MySQL and Node share 2 GB of memory. Swap keeps a short spike from killing either one.
+# MySQL and Node share the memory of this host. Swap keeps a short spike from killing either one.
 if ! swapon --show --noheadings | grep -q .; then
   fallocate -l 2G /swapfile
   chmod 600 /swapfile

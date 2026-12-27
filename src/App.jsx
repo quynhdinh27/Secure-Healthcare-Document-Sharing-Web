@@ -64,7 +64,7 @@ export default function App() {
         <Route path="folders/:folderId/documents/:documentId/versions" element={<RequireAuth staffOnly><VersionHistory /></RequireAuth>} />
         <Route path="folders/:folderId/documents/:documentId/compare" element={<RequireAuth staffOnly><CompareVersions /></RequireAuth>} />
         <Route path="history" element={<RequireAuth staffOnly><History /></RequireAuth>} />
-        <Route path="account" element={<RequireAuth staffOnly><AccountDevices /></RequireAuth>} />
+        <Route path="account" element={<AccountDevices />} />
 
         {/* Legacy staff/shared route redirects */}
         <Route path="dashboard" element={<RoleRedirect staffTo="/home" adminTo="/admin/overview" />} />
